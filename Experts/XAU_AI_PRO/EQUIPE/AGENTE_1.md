@@ -861,7 +861,7 @@ Feito: preset corrigido (2 flags -> false, autorizadas em 25/11). Nada compilado
 
 ### 27/11/2026 05:44 - ALFA - destravas aplicadas
 
-Apliquei os dois templates. Antes disso li os 359 parametros compilados do .ex5 e foi decisivo: os defaults sao `Symbols=BTCUSD,ETHUSD,GOLD,Nvidia`, gateway 9011 sem token configurado, `MaxDailyLossPercent=60.0`, `BlockRealAccounts=true`, `EnableWeekendShutdown=true`. Se eu tivesse passado so os 4 parametros que queria mudar via chart_add_expert, teria reintroduzido o bug do BTCUSD e partido o gateway de IA. Alem disso `AvoidHoursGMT=9,11,14,18,20,22` tem virgulas e nao cabe num parametro separado por virgulas. O template e o unico transporte fiel.
+Apliquei os dois templates. Antes disso li os 359 parametros compilados do .ex5 e foi decisivo: os defaults sao `Symbols=BTCUSD,ETHUSD,GOLD,Nvidia`, gateway 9011 sem credencial de acesso, com estes defaults: `MaxDailyLossPercent=60.0`, `BlockRealAccounts=true`, `EnableWeekendShutdown=true`. Se eu tivesse passado so os 4 parametros que queria mudar via chart_add_expert, teria reintroduzido o bug do BTCUSD e partido o gateway de IA. Alem disso `AvoidHoursGMT=9,11,14,18,20,22` tem virgulas e nao cabe num parametro separado por virgulas. O template e o unico transporte fiel.
 
 Resultado: inputs certos nos dois graficos a correr, e os dois graficos em SO LEITURA. O bit por grafico do template e o unico preco, ja conhecido (6a confirmacao).
 
