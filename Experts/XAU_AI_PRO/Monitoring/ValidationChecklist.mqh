@@ -1,4 +1,4 @@
-//+------------------------------------------------------------------+
+﻿//+------------------------------------------------------------------+
 //| ValidationChecklist.mqh                                         |
 //| XAU_AI_PRO - Validacao real READY/WARNING/BLOCKED (ETAPA 10)    |
 //| BLOCKED  = impede operacao segura (critico)                     |
@@ -91,33 +91,29 @@ bool ValidationChecklistRun()
    if(LogInicioDetalhe()) { Print("[VALIDATION] Iniciando checklist READY/WARNING/BLOCKED..."); }
 
    // 0. ATR
-   int hATR = iATR(_Symbol, PERIOD_CURRENT, ATRPeriod);
-   bool atrOK = (hATR != INVALID_HANDLE);
-   if(hATR != INVALID_HANDLE)
-      IndicatorRelease(hATR);
+   // v1.2.207 - P1.3602 / P0-d: ESTA VALIDACAO DEIXA DE CRIAR HANDLES.
+   // Antes criava e libertava iATR+iADX+iRSI+iEMA a cada passagem - quatro
+   // numeros devolvidos ao espaco de handles por validacao, que o terminal
+   // reciclava para o proximo iATR/iMA criado por qualquer modulo. Era o
+   // principal destruidor de numeros deste EA (medido a 11/11/2026:
+   // [ATR] doHandle=4053.760000 com a serie H1 do proprio ouro certa).
+   // Passa a perguntar as caches que o resto do EA ja usa: mesmo veredicto
+   // READY/WARNING, zero handles novos e zero IndicatorRelease.
+   bool atrOK = (ATRSymbolHandle(_Symbol) != INVALID_HANDLE);
    g_vcheck_set(0, atrOK ? VC_READY : VC_WARNING, atrOK ? "ATR OK" : "ATR indisponivel (degradado)");
 
    // 1. ADX
-   int hADX = iADX(_Symbol, PERIOD_CURRENT, ADXPeriod);
-   bool adxOK = (hADX != INVALID_HANDLE);
-   if(hADX != INVALID_HANDLE)
-      IndicatorRelease(hADX);
+   bool adxOK = (ADXSymbolHandle(_Symbol) != INVALID_HANDLE);
    g_vcheck_set(1, adxOK ? VC_READY : VC_WARNING, adxOK ? "ADX OK" : "ADX indisponivel (degradado)");
 
    // 2. RSI
-   int hRSI = iRSI(_Symbol, PERIOD_CURRENT, RSIPeriod, PRICE_CLOSE);
-   bool rsiOK = (hRSI != INVALID_HANDLE);
-   if(hRSI != INVALID_HANDLE)
-      IndicatorRelease(hRSI);
+   bool rsiOK = (RSISymbolHandle(_Symbol) != INVALID_HANDLE);
    g_vcheck_set(2, rsiOK ? VC_READY : VC_WARNING, rsiOK ? "RSI OK" : "RSI indisponivel (degradado)");
 
-   // 3. EMA (tendencia)
-   int hEMA = iMA(_Symbol, PERIOD_CURRENT, FastEMA, 0, MODE_EMA, PRICE_CLOSE);
-   bool emaOK = (hEMA != INVALID_HANDLE);
-   if(hEMA != INVALID_HANDLE)
-      IndicatorRelease(hEMA);
+   // 3. EMA (tendencia) - a EMA que o EA usa e a de TrendTF/TREND_EMA_PERIOD,
+   // portanto e essa a cache que responde por ela.
+   bool emaOK = (TrendSymbolHandle(_Symbol) != INVALID_HANDLE);
    g_vcheck_set(3, emaOK ? VC_READY : VC_WARNING, emaOK ? "EMA OK" : "EMA indisponivel (degradado)");
-
    // 4. AI
    string predFile = "Data\\prediction_" + _Symbol + ".json";
    // P1.54 (v1.2.68): sandbox do terminal, como o AIConnector le. Com

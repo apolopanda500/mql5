@@ -9,6 +9,26 @@
 
 #include "../Core/Config.mqh"
 #include "../Monitoring/DiagGate.mqh"
+#include "../Management/GrowthPolicy.mqh"
+
+//--------------------------------------------------
+// TOLERANCIA DE CUSTO EM VIGOR
+//--------------------------------------------------
+// 25/11/2026 - REGRA DO DONO: a banca pequena opera alvos curtos. Esta funcao
+// devolve a tolerancia do degrau de crescimento (GrowthSmallMaxCostPctOfTarget
+// na banca pequena) quando ela e MAIOR que MaxCostPctOfTarget. Nunca aperta o
+// limite: so alarga, e so no degrau pequeno. Sem crescimento activo devolve
+// exactamente MaxCostPctOfTarget, ou seja o comportamento anterior.
+double CostMaxPctOfTargetEffective()
+{
+   double pct = (MaxCostPctOfTarget > 0.0 ? MaxCostPctOfTarget : 20.0);
+   double pctDegrau = GrowthCostPctOfTarget();
+
+   if(pctDegrau > pct)
+      pct = pctDegrau;
+
+   return(pct);
+}
 
 //==================================================
 // POR QUE ESTE MODULO EXISTE (v1.2.25)
@@ -200,7 +220,8 @@ double CostMinViableTargetPoints(const string symbol, const double volume)
    if(custo <= 0.0)
       return(0.0);
 
-   double pct = (MaxCostPctOfTarget > 0.0 ? MaxCostPctOfTarget : 20.0);
+   // 25/11/2026 - DONO: tolerancia do degrau (banca pequena) em vez do 20% fixo.
+   double pct = CostMaxPctOfTargetEffective();
    double alvoUsd = custo * 100.0 / pct;
 
    return(CostUsdToPoints(symbol, volume, alvoUsd));
@@ -259,7 +280,7 @@ bool CostGateCheck(const string symbol,
    double pctAlvo  = (custo / alvoUsd) * 100.0;
    double pctRisco = (riscoUsd > 0.0 ? (custo / riscoUsd) * 100.0 : 0.0);
 
-   bool bloqueiaAlvo  = (MaxCostPctOfTarget > 0.0 && pctAlvo > MaxCostPctOfTarget);
+   bool bloqueiaAlvo  = (MaxCostPctOfTarget > 0.0 && pctAlvo > CostMaxPctOfTargetEffective());
    bool bloqueiaRisco = (MaxCostPctOfRisk > 0.0 && riscoUsd > 0.0 && pctRisco > MaxCostPctOfRisk);
 
    if(bloqueiaAlvo || bloqueiaRisco)
@@ -288,7 +309,7 @@ bool CostGateCheck(const string symbol,
                " | lote=", DoubleToString(volume, 3),
                " | spread=", DoubleToString(spreadPts, 1), " pts",
                " | alvo=", DoubleToString(targetPoints, 0), " pts",
-               " | limites: alvo ", DoubleToString(MaxCostPctOfTarget, 1), "% / risco ",
+               " | limites: alvo ", DoubleToString(CostMaxPctOfTargetEffective(), 1), "% / risco ",
                DoubleToString(MaxCostPctOfRisk, 1), "%");
 
       return(false);

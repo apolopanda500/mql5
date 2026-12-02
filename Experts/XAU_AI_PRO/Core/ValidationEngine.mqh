@@ -456,6 +456,14 @@ bool ValidateTrade(
             "[VALIDATION] BLOCK | VOLATILITY/REGIME | ",
             symbol,
             " | Regime=",
+            MarketRegimeToString(regime),
+            " | ATR%=",
+            DoubleToString(MarketVolatilityPercent(symbol), 3),
+            " | banda=",
+            DoubleToString(MinHealthyAtrPct, 3),
+            "..",
+            DoubleToString(MaxHealthyAtrPct, 2),
+            " | regra=IsGoodMarket",
             MarketRegimeToString(regime)
          );
 

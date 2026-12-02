@@ -305,6 +305,18 @@ bool CNotificationCenter::Send(string message, NotifyPriority priority, NotifyCa
       return false;
    }
 
+   // v1.2.219 (23/11/2026): o anti-spam era POR INSTANCIA. MEDIDO em
+   // 23/11/2026: 12 pushes "[RISCO] Drawdown atual: 10.05%" em 64 segundos,
+   // um por GRAFICO, apesar de NotifyCooldownSec=30 e de o cooldown desta
+   // categoria ser 600 s - cada uma das 16 instancias gastava a sua propria
+   // janela. Passa a existir tambem a janela POR CONTA
+   // (Monitoring/AccountLogGate.mqh), a mesma que o resto do journal usa.
+   // Nao muda nenhuma decisao, nenhum limite nem nenhum envio de ordem: o EA
+   // deixa apenas de repetir o MESMO aviso uma vez por grafico.
+   if(!AccountLogGatePodeImprimir("notify_cat_" + IntegerToString((int)cat),
+                                  m_cooldown_sec[(int)cat]))
+      return false;
+
    // Cooldown por categoria
    if(now - m_last_send[(int)cat] < m_cooldown_sec[(int)cat])
       return false;

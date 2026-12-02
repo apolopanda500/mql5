@@ -42,7 +42,7 @@
 
 input bool   EnableRealAccountGuard             = true;  // Guarda de conta REAL (demo/backtest intactos)
 input bool   BlockRealAccounts                  = true;  // REAL: recusa TODA entrada nova (gestao continua)
-input bool   RealGuardBlockMinLotExceedsCap     = true;  // REAL: bloqueia se o lote minimo estoura o teto por operacao
+input bool   RealGuardBlockMinLotExceedsCap     = false;  // 25/11 DONO: true -> false (tecto 1.50 < risco do lote minimo; libera com aviso)
 input double RealGuardStoplessEmergencyRMultFloor = 1.5; // REAL: piso do teto de perda do stopless, em R
 input int    RealGuardMaxUnarmedPositions       = 20;    // DECISAO DO DONO 23/11: 20 posicoes sem stop por simbolo (era 1). Banca baixa = crescimento sem stop, ate 20 simultaneas. (-1 desliga)
 

@@ -1,4 +1,4 @@
-﻿// XAU_AI_PRO v1.3.0 - RISK HUB (Etapa 3: hierarquia unica de risco)
+// XAU_AI_PRO v1.3.0 - RISK HUB (Etapa 3: hierarquia unica de risco)
 #ifndef RISKHUB_MQH
 #define RISKHUB_MQH
 
@@ -27,10 +27,19 @@ int RiskHubDayKey()
    return(dt.year * 1000 + dt.day_of_year);
 }
 
+string RiskHubGVPrefix()
+{
+   bool rhTester=(MQLInfoInteger(MQL_TESTER)!=0);
+   return "XAI_PRO_" + (rhTester ? "T_" : "") + "RH_";
+}
+
+// v1.2.216 (23/11/2026): CHAVE COM LOGIN.
+// Antes era XAI_PRO_RH_<suffix>_<dia>, sem login: o PEAK/TRADES de uma conta
+// contaminava a conta seguinte no mesmo terminal (DD 99.92% -> factor 0.25).
 string RiskHubGV(string suffix)
 {
    bool rhTester=(MQLInfoInteger(MQL_TESTER)!=0);
-   return "XAI_PRO_" + (rhTester ? "T_" : "") + "RH_" + suffix + "_" + IntegerToString(RiskHubDayKey());
+   return RiskHubGVPrefix() + IntegerToString((int)AccountInfoInteger(ACCOUNT_LOGIN)) + "_" + suffix + "_" + IntegerToString(RiskHubDayKey());
 }
 
 //--------------------------------------------------
@@ -64,6 +73,26 @@ void RiskHubCleanupOldDays()
 
    lastClean = now;
 
+   // v1.2.253 (30/11/2026) - P1.3600: as chaves de dedup de deal nasciam e
+   // nunca morriam: uma por deal, para sempre. Sem retencao o armazem de
+   // GlobalVariables cresce sem limite e cada GlobalVariablesTotal() (esta
+   // limpeza, o MarkTradedBar, o RiskHub) percorre cada vez mais chaves.
+   // 7 dias e folgado: um deal ja tratado nao volta a chegar em TRANS_ADD
+   // uma semana depois, e o que uma recarga precisa de recordar e o dia.
+   for(int dchave = GlobalVariablesTotal() - 1; dchave >= 0; dchave--)
+     {
+      string dnome = GlobalVariableName(dchave);
+
+      if(StringFind(dnome, "XAI_PRO_DEAL_") != 0 &&
+         StringFind(dnome, "XAI_PRO_MDEAL_") != 0)
+         continue;
+
+      datetime dcarimbo = GlobalVariableTime(dnome);
+
+      if(dcarimbo > 0 && (now - dcarimbo) > (7 * 86400))
+         GlobalVariableDel(dnome);
+     }
+
    string name;
 
    for(int i = GlobalVariablesTotal()-1; i >= 0; i--)
@@ -75,7 +104,13 @@ void RiskHubCleanupOldDays()
       if(MQLInfoInteger(MQL_TESTER)!=0)
          rhPrefix="XAI_PRO_T_RH_";
 
-      if(StringFind(name, rhPrefix) != 0)
+      // v1.2.216: chaves sem login (formato antigo) ou de outra conta sao apagadas.
+      bool chaveDeOutraConta = (StringFind(name, rhPrefix + IntegerToString((int)AccountInfoInteger(ACCOUNT_LOGIN)) + "_") != 0);
+
+      if(chaveDeOutraConta)
+         GlobalVariableDel(name);
+
+      if(chaveDeOutraConta || StringFind(name, rhPrefix) != 0)
          continue;
 
       string parts[];

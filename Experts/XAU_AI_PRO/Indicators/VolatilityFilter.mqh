@@ -2,7 +2,9 @@
 #ifndef VOLATILITYFILTER_MQH
 #define VOLATILITYFILTER_MQH
 
-#include "SymbolDataReady.mqh"   // v1.2.152 - P1.113
+#include "SymbolDataReady.mqh"
+#include "SeriesIdentity.mqh"   // v1.2.198 - P1.3597
+#include "HandleRegistry.mqh"    // v1.2.207 - P1.3602: numero -> dono
 
 
 //==================================================
@@ -210,8 +212,47 @@ bool ATRCacheDropAllowed(string symbol)
 //      serie propria. E fail-closed: sem leitura devolve 0.0, nunca um valor
 //      de outro instrumento.
 //==================================================
+#define ATR_SERIE_TOL_PCT     25.0
 #define ATR_IDENTITY_MAX_FAIL  2
-#define ATR_IDENTITY_TOL_PCT   25.0
+// v1.2.207 - P1.3602 / P0-a: 25.0 -> 3.0. MEDIDO em 11/11/2026 no XAUUSD H1:
+// o ATR verdadeiro e 0.33-0.35% do preco, portanto a banda de 25% aceitava um
+// handle a responder ate 70x o ATR real. A banda de 3% fica acima da
+// diferenca legitima entre iATR (Wilder sobre ticks) e ATRFromRates (Wilder
+// sobre OHLC) e muito abaixo de qualquer leitura de outro instrumento.
+// v1.2.231 (24/11/2026) - P1.3662: 3.0 -> 35.0. A BANDA ESTAVA ABAIXO DO
+// ERRO LEGITIMO DA PROPRIA COMPARACAO.
+//
+// MEDIDO no journal do expert a 24/11/2026 entre as 19:22 e as 19:55, conta
+// 420750145, build v1.2.230, comparando o MESMO indicador (iATR) com a
+// serie do PROPRIO simbolo:
+//   [ATR] IDENTIDADE ERRADA | GOLD   | doHandle=2.850000  | daSerie=3.211651  | 11.3%
+//   [ATR] IDENTIDADE ERRADA | Nvidia | doHandle=0.320000  | daSerie=0.421023  | 24.0%
+//   [ATR] IDENTIDADE ERRADA | BTCUSD | doHandle=69.460000 | daSerie=82.679562 | 16.0%
+//   [ATR] IDENTIDADE ERRADA | ETHUSD | doHandle=2.340000  | daSerie=2.705176  | 13.5%
+//   [ATR] IDENTIDADE ERRADA | EURUSD | doHandle=0.000150  | daSerie=0.000139  |  7.9%
+// Os cinco desvios estao ENTRE 7,9% e 24,0%, portanto todos acima da banda
+// de 3%: a banda acusava "identidade errada" em TODOS os simbolos, em todos
+// os ciclos. Um handle preso a serie de OUTRO instrumento nao produz 12-25%:
+// o P1.132 e o P1.197 mediram esse caso e os racios sao de 100x a 2274x
+// (ATR do ouro em pares de FX, ATR de 45.89 num par que vale 1.28).
+// Ou seja: a banda de 3% media a diferenca entre DUAS FORMULAS do mesmo
+// indicador (iATR do terminal vs Wilder sobre 290 barras OHLC, com a barra
+// em formacao e com saneamento de barras), nao a identidade da serie.
+//
+// CONSEQUENCIA MEDIDA do falso positivo: a cada ATR_VERIFY_SEC (300 s) o
+// simbolo trocava a FONTE do ATR (handle -> serie) e voltava atras quando o
+// desvio caia abaixo da banda (ATRIdentityClear). O ATR alimenta stop,
+// alvo dinamico e PartialTriggerInATR, logo o dimensionamento oscilava ~15%
+// a cada 5 minutos sem que nada no mercado tivesse mudado - o mesmo defeito
+// que a nota de 23/11 ja tinha visto como "1563 linhas IDENTIDADE ERRADA e
+// volatilidade nao-deterministica".
+//
+// 35% fica acima da maior divergencia legitima medida (24,0%) e duas ordens
+// de grandeza abaixo do menor desvio de uma troca de serie real (10000%).
+// Nenhum limite, lote, alvo, stop, spread, preco, RR, regra de entrada ou
+// de saida, ou parametro de risco e tocado: muda apenas QUANDO a divergencia
+// entre as duas fontes e tratada como prova de troca de instrumento.
+#define ATR_IDENTITY_TOL_PCT    35.0
 #define ATR_VERIFY_SEC         300
 #define ATR_4807_DROP_SEC      900
 
@@ -294,10 +335,15 @@ void ATRIdentityFail(string symbol, double doHandle, double daSerie)
    // ATR_IDENTITY_MAX_FAIL falhas provadas (2 leituras), o simbolo cai em
    // rates-only, em vez de esperar 10 minutos. Nenhum limite, lote, alvo,
    // stop, spread, preco, RR ou regra de entrada ou de saida e tocado.
-   g_atrIdStamp[slot] = 0;
-
+   // REFINE 23/11 (auditoria): so REVERIFICA JA na falha CONFIRMADA. Na
+   // primeira falha (exoticos: iATR vs ATRFromRates divergem ~5% naturalmente)
+   // manter o carimbo evita a oscilacao handle<->serie que gerou 1563 linhas
+   // IDENTIDADE ERRADA e volatilidade nao-deterministica no dimensionamento.
    if(g_atrIdFail[slot] >= ATR_IDENTITY_MAX_FAIL)
+   {
+      g_atrIdStamp[slot] = 0;
       g_atrIdRatesOnly[slot] = true;
+   }
 
    if(AccountLogGatePodeImprimir("atr_identidade_" + symbol + "_" + IntegerToString((long)__DATETIME__), 3600))
       Print("[ATR] IDENTIDADE ERRADA | ", symbol,
@@ -379,8 +425,120 @@ double ATRFromRates(string symbol, ENUM_TIMEFRAMES tf, int period)
    int copied = CopyRates(symbol, tf, 0, need, rates);
    if(copied < period + 2)
       return 0.0;
+   //==================================================
+   // v1.2.198 (10/11/2026) - P1.3597: A SERIE TEM DE SER DESTE SIMBOLO
+   //
+   // MEDIDO a 10/11/2026, build v1.2.197, 15:52:39, grafico USDJPY:
+   //   [ATR] SERIE OK | USDBRL | atrSerie=61.4697 | handleRecusado=56
+   //   [ATR] IDENTIDADE | USDBRL | serie impossivel descartada |
+   //        daSerie=61.4697 | ATR%=1093.65 | mantido doHandle=0.0181
+   // O USDBRL vale 5.62 e a FUNCAO DE SERIE devolveu 61.4697: o CopyRates de
+   // um par estrangeiro, dentro do contexto de um expert, tambem pode
+   // devolver a serie de outro instrumento. Ate aqui a unica defesa era a
+   // banda de plausibilidade no fim do GetATR, que recusa o valor mas nao
+   // impede a funcao de o produzir - e os dois simbolos mudos do P1.3592
+   // ficaram mudos precisamente porque a unica fonte alternativa tambem
+   // estava contaminada.
+   //
+   // CORRECAO: o ultimo fecho da serie copiada tem de estar a menos de
+   // XAI_IDENT_TOL_PCT (20%) do preco actual do PROPRIO simbolo. E uma prova
+   // de identidade sobre os DADOS, nao sobre o numero do slot do handle, logo
+   // vale em qualquer contexto e para qualquer timeframe. Quando falha, a
+   // funcao devolve 0.0 (sem leitura), exactamente como ja devolvia quando
+   // nao havia barras suficientes: nada e inventado.
+   // Nenhum limite, lote, alvo, stop, spread, preco, RR, regra de entrada ou
+   // de saida, ou parametro de risco e alterado.
+   //==================================================
+   double fechoDaSerie = rates[copied - 1].close;
 
-   // CopyRates sem ArraySetAsSeries ordena do mais antigo para o mais novo.
+   if(!XAI_FechoPertenceAoSimbolo(symbol, fechoDaSerie, XAI_IDENT_TOL_PCT))
+     {
+      int digSerie = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+
+      if(digSerie <= 0)
+         digSerie = _Digits;
+
+      if(AccountLogGatePodeImprimir("atr_serie_outro_sim_" + symbol + "_" + IntegerToString((long)__DATETIME__), 3600))
+         Print("[ATR] SERIE NAO E DESTE SIMBOLO | ", symbol,
+               " | ultimoFecho=", DoubleToString(fechoDaSerie, digSerie),
+               " | bid=", DoubleToString(SymbolInfoDouble(symbol, SYMBOL_BID), digSerie),
+               " | barras=", IntegerToString(copied),
+               " | grafico=", _Symbol,
+               " | devolvido=0.0");
+
+      return 0.0;
+     }
+
+      //==================================================
+   // v1.2.199 (10/11/2026) - P1.3598: A SERIE TRAZ BARRAS DE OUTRA ESCALA
+   //
+   // MEDIDO a 10/11/2026, build v1.2.198, 15:56:48.319, grafico XAUUSD:
+   //   [ATR] IDENTIDADE | USDBRL | serie impossivel descartada |
+   //        daSerie=61.4697 | ATR%=1093.57 | limite=5.00%
+   // O ultimo fecho da serie estava CERTO (a guarda de identidade do P1.3597
+   // deixou passar) e o valor saiu 61.4697 para um par que vale 5.62. A causa
+   // e a que o SignalCore ja tinha medido a 15:51:20 com a sonda
+   // Scripts/XAI_EmaProbe.mq5, na MESMA serie:
+   //   USDBRL | 7 barras de 810 FORA da banda | indices 733..739 |
+   //           valores 89657.89780 .. 89658.77740 | bid 5.62110
+   //   USDCOP | 7 barras de 810 FORA da banda | valores 2270000.00000,
+   //           1.39000, 8965790.44000, 0.61000, 0.13000 | bid 3312.72000
+   // Ou seja: nao e a serie INTEIRA de outro instrumento - sao POUCAS barras
+   // de outra escala dentro de uma serie por resto correcta. Uma so delas,
+   // passada pelo alisamento de Wilder, contamina tudo o que vem depois; por
+   // isso o ATR da serie tambem saia impossivel e o simbolo ficava sem leitura.
+   //
+   // CORRECAO: as barras cujo high/low/fecho nao cabem na banda de
+   // ATR_SERIE_TOL_PCT (25%) em volta do preco do PROPRIO simbolo sao
+   // descartadas antes do calculo, e o True Range e o alisamento passam a
+   // correr sobre as barras que ficaram, em ordem cronologica - o mesmo
+   // criterio que o SignalCore ja usa para os fechos. Nada e inventado: se
+   // sobrarem menos de 'period + 2' barras sas, devolve 0.0 (sem leitura),
+   // como antes.
+   // Nenhum limite, lote, alvo, stop, spread, preco, RR, regra de entrada ou
+   // de saida, ou parametro de risco e alterado.
+   //==================================================
+   double refSaneio = SymbolInfoDouble(symbol, SYMBOL_BID);
+
+   if(refSaneio <= 0.0)
+      refSaneio = rates[copied - 1].close;
+
+   double loSaneio = refSaneio * (1.0 - ATR_SERIE_TOL_PCT / 100.0);
+   double hiSaneio = refSaneio * (1.0 + ATR_SERIE_TOL_PCT / 100.0);
+
+   int sanas = 0;
+   int descartadas = 0;
+
+   for(int i = 0; i < copied; i++)
+     {
+      if(rates[i].high < loSaneio || rates[i].low > hiSaneio ||
+         rates[i].close < loSaneio || rates[i].close > hiSaneio ||
+         rates[i].high < rates[i].low)
+        {
+         descartadas++;
+         continue;
+        }
+
+      rates[sanas].high  = rates[i].high;
+      rates[sanas].low   = rates[i].low;
+      rates[sanas].close = rates[i].close;
+      sanas++;
+     }
+
+   if(descartadas > 0)
+     {
+      if(AccountLogGatePodeImprimir("atr_barras_saneadas_" + symbol + "_" + IntegerToString((long)__DATETIME__), 3600))
+         Print("[ATR] BARRAS SANEADAS | ", symbol,
+               " | descartadas=", IntegerToString(descartadas), " de ", IntegerToString(copied),
+               " | precoRef=", DoubleToString(refSaneio, 5),
+               " | grafico=", _Symbol);
+     }
+
+   if(sanas < period + 2)
+      return 0.0;
+
+   // CopyRates sem ArraySetAsSeries ordena do mais antigo para o mais novo, e
+   // o saneamento acima preserva essa ordem (compacta sem trocar posicoes).
    double soma = 0.0;
    for(int i = 1; i <= period; i++)
      {
@@ -393,7 +551,7 @@ double ATRFromRates(string symbol, ENUM_TIMEFRAMES tf, int period)
 
    double atr = soma / (double)period;
 
-   for(int i = period + 1; i < copied; i++)
+   for(int i = period + 1; i < sanas; i++)
      {
       double fechoAnterior = rates[i - 1].close;
       double tr = MathMax(rates[i].high - rates[i].low,
@@ -401,15 +559,59 @@ double ATRFromRates(string symbol, ENUM_TIMEFRAMES tf, int period)
                                   MathAbs(rates[i].low - fechoAnterior)));
       atr = (atr * (period - 1) + tr) / (double)period;
      }
-
    return atr;
+}
+
+//==================================================
+// v1.2.207 (11/11/2026) - P1.3602: A CACHE DEIXA DE CONFIAR NO NUMERO
+//
+// A chave diz QUEM o numero deve ser. Se o numero gravado ja nao for esse, a
+// entrada e descartada SEM IndicatorRelease: o numero passou a pertencer a
+// outro indicador e devolve-lo ao terminal apagaria o handle alheio. A leitura
+// seguinte cria um handle novo.
+// Nenhum limite, lote, alvo, stop, spread, preco, RR, regra de entrada ou de
+// saida, ou parametro de risco e tocado aqui: muda apenas QUANDO a cache aceita
+// o numero que tem em maos.
+//==================================================
+string ATRCacheKey(string symbol)
+{
+   return XAI_HandleKey("ATR", symbol, (ENUM_TIMEFRAMES)Period(),
+                        VOLATILITY_ATR_PERIOD);
 }
 
 int ATRSymbolHandle(string symbol)
 {
+   string chave = ATRCacheKey(symbol);
+
    for(int i = 0; i < g_atrCacheCount; i++)
-      if(g_atrCacheSymbol[i] == symbol)
+     {
+      if(g_atrCacheSymbol[i] != symbol)
+         continue;
+
+      if(XAI_HandleIsOurs(g_atrCacheHandle[i], chave))
          return g_atrCacheHandle[i];
+
+      if(AccountLogGatePodeImprimir(
+            "atr_handle_reciclado_" + symbol + "_" +
+            IntegerToString((long)__DATETIME__), 300))
+         Print("[ATR] HANDLE RECICLADO | ", symbol,
+               " | numero=", IntegerToString(g_atrCacheHandle[i]), " | dono=", XAI_HandleOwnerKey(g_atrCacheHandle[i]),
+               " | esperado=", chave,
+               " | acao=entrada descartada sem IndicatorRelease",
+               " | grafico=", _Symbol);
+
+      for(int j = i; j < g_atrCacheCount - 1; j++)
+        {
+         g_atrCacheSymbol[j] = g_atrCacheSymbol[j + 1];
+         g_atrCacheHandle[j] = g_atrCacheHandle[j + 1];
+        }
+
+      g_atrCacheCount--;
+      g_atrCacheSymbol[g_atrCacheCount] = "";
+      g_atrCacheHandle[g_atrCacheCount] = INVALID_HANDLE;
+
+      break;
+     }
 
    if(g_atrCacheCount >= ATR_SYMBOL_CACHE)
       return INVALID_HANDLE;
@@ -423,6 +625,8 @@ int ATRSymbolHandle(string symbol)
 
    if(handle == INVALID_HANDLE)
       return INVALID_HANDLE;
+
+   XAI_HandleRegister(handle, chave);
 
    g_atrCacheSymbol[g_atrCacheCount] = symbol;
    g_atrCacheHandle[g_atrCacheCount] = handle;
@@ -454,8 +658,16 @@ void ATRCacheDrop(string symbol)
       if(g_atrCacheSymbol[i] != symbol)
          continue;
 
+      // v1.2.207 - P1.3602: so se devolve ao terminal um numero que AINDA seja
+      // o ATR deste simbolo. Um numero reciclado pertence a outro indicador e
+      // liberta-lo aqui apagaria o handle alheio.
       if(g_atrCacheHandle[i] != INVALID_HANDLE)
-         IndicatorRelease(g_atrCacheHandle[i]);
+        {
+         if(XAI_HandleIsOurs(g_atrCacheHandle[i], ATRCacheKey(symbol)))
+            XAI_HandleRelease(g_atrCacheHandle[i]);
+         else
+            XAI_HandleForgetKey(g_atrCacheHandle[i], ATRCacheKey(symbol));
+        }
 
       for(int j = i; j < g_atrCacheCount - 1; j++)
         {
@@ -474,8 +686,20 @@ void ATRCacheDrop(string symbol)
 void ATRReleaseSymbolHandles()
 {
    for(int i = 0; i < g_atrCacheCount; i++)
-      if(g_atrCacheHandle[i] != INVALID_HANDLE)
-         IndicatorRelease(g_atrCacheHandle[i]);
+     {
+      if(g_atrCacheHandle[i] == INVALID_HANDLE)
+         continue;
+
+      // v1.2.207 - P1.3602: idem ATRCacheDrop. So o numero que ainda e deste
+      // simbolo volta para o terminal; o resto sai do registo sem release.
+      if(XAI_HandleIsOurs(g_atrCacheHandle[i], ATRCacheKey(g_atrCacheSymbol[i])))
+         XAI_HandleRelease(g_atrCacheHandle[i]);
+      else
+         XAI_HandleForgetKey(g_atrCacheHandle[i], ATRCacheKey(g_atrCacheSymbol[i]));
+
+      g_atrCacheSymbol[i] = "";
+      g_atrCacheHandle[i] = INVALID_HANDLE;
+     }
 
    g_atrCacheCount = 0;
 }
@@ -494,12 +718,12 @@ bool InitATR()
    // responderiam com o periodo errado numa mudanca de timeframe.
    ATRReleaseSymbolHandles();
 
-   volatilityATRHandle =
-      iATR(
-         _Symbol,
-         PERIOD_CURRENT,
-         VOLATILITY_ATR_PERIOD
-      );
+   // v1.2.207 - P1.3602 / P0-c: DEIXA DE HAVER UM SEGUNDO DONO.
+   // Antes, aqui nascia um iATR proprio para _Symbol, ao lado do iATR da cache
+   // por simbolo: dois numeros para o mesmo par e, quando um era libertado, o
+   // outro continuava a apontar para um numero reciclado. O handle do simbolo
+   // do grafico passa a ser o da cache - um dono unico, com chave registada.
+   volatilityATRHandle = ATRSymbolHandle(_Symbol);
 
 
    if(volatilityATRHandle == INVALID_HANDLE)
@@ -656,7 +880,30 @@ double GetATR(string symbol)
       // handle preso noutra serie (medido: ATR do ouro em oito pares). Nesse
       // caso devolve-se o valor da serie certa e conta-se a falha, em vez de
       // entregar ao pipeline o ATR de outro instrumento.
-      if(ATRIdentityShouldVerify(symbol))
+      // v1.2.243 (25/11/2026) - P1.3663: O AQUECIMENTO DO HANDLE NAO E TROCA DE SERIE.
+      //
+      // MEDIDO no reload das 03:33:00.889 de 25/11/2026, build v1.2.242, conta
+      // 420750145, grafico BTCUSD M5, bid~59185:
+      //   [ATR] IDENTIDADE ERRADA | BTCUSD | doHandle=191.790000 |
+      //        daSerie=122.073829 | falhas=1 | usaHandleAgora=SIM
+      // 57,1% de desvio, acima da banda de 35%. Na MESMA sessao, dez minutos
+      // depois, a sonda Scripts/XAI_LockAtrProbe.ex5 mediu no mesmo simbolo
+      //   handle[0]=116.93 | serie_formacao=124.35 | razao=0.9403 | barsCalc=100053
+      // ou seja 6,0%: convergiu. E o handle CAIU 39% (191,79 -> 116,93)
+      // enquanto a serie ficou parada (122,07 -> 124,35), com o mercado calmo.
+      // Um handle preso a serie de OUTRO instrumento nao desce 39% em dez
+      // minutos; um buffer lido antes de o indicador acabar de calcular desce.
+      // O valor inicial saiu de janela parcial (a que continha a queda do dia,
+      // 60079 -> 58930): a comparacao media aquecimento contra uma serie de
+      // 290 barras ja convergida, nao a identidade da serie.
+      // CORRECAO: so confere quando o handle cobre a MESMA janela que
+      // ATRFromRates usa (period*20+10 barras). Antes disso nao ha comparacao
+      // possivel e nada e contado como falha; o carimbo de ATR_VERIFY_SEC
+      // tambem nao e gasto, logo a primeira leitura ja convergida verifica.
+      // Nenhum limite, lote, alvo, stop, spread, preco, RR, regra de entrada
+      // ou de saida, ou parametro de risco muda: muda QUANDO a divergencia
+      // entre as duas fontes pode ser tratada como prova de troca de serie.
+      if((int)BarsCalculated(handle) >= VOLATILITY_ATR_PERIOD * 20 + 10 && ATRIdentityShouldVerify(symbol))
         {
          double atrDaSerie=ATRFromRates(symbol, (ENUM_TIMEFRAMES)Period(), VOLATILITY_ATR_PERIOD);
          if(atrDaSerie>0.0 && result>0.0)
@@ -853,6 +1100,72 @@ double GetATR(string symbol)
          if(ATRCacheDropAllowed(symbol))
             ATRCacheDrop(symbol);
 
+         
+         //==================================================
+         // v1.2.197 (10/11/2026) - P1.3596: O SIMBOLO NAO FICA CEGO
+         //
+         // MEDIDO no journal do expert a 10/11/2026, build v1.2.196, com os
+         // 15 graficos no perfil XAU_AI_PRO_15CHARTS_Q071:
+         //   15:04:04.876 XAU_AI_PRO (USDBRL,M5)  [ATR] LEITURA SUSPEITA |
+         //        USDBRL | ATR=3015.190400 | preco=5.6202 | ATR%=53649.17 |
+         //        handle=10 | barsCalc=2228 | barrasSerie=24862 | devolvido=0.0
+         //   15:10:55.328 XAU_AI_PRO (USDBRL,M5)  [ATR] LEITURA SUSPEITA |
+         //        USDBRL | ATR=3015.190500 | preco=5.6251 | ATR%=53602.43 |
+         //        handle=10 | barsCalc=2228 | barrasSerie=24862 | devolvido=0.0
+         //   15:04:42.852 XAU_AI_PRO (USDSGD,H1)  [ATR] LEITURA SUSPEITA |
+         //        USDSGD | ATR=45.894210 | preco=1.28246 | ATR%=3578.61 |
+         //        handle=30 | barsCalc=60435 | barrasSerie=100013 | devolvido=0.0
+         //
+         // A linha ja PROVA a troca de serie por duas vias independentes:
+         // (a) barsCalc <> barrasSerie - o handle responde por uma serie com
+         //     outro numero de barras (60435 e exactamente Bars(XAUUSD,H1),
+         //     medido antes no P1.132; 2228 e a serie H1 do proprio USDBRL num
+         //     grafico M5 que pediu 24862 barras);
+         // (b) o valor - 45.89 e o ATR do OURO lido dentro do USDSGD.
+         // A guarda do P1.112 faz o que promete e recusa o valor, mas o unico
+         // caminho de saida era devolver 0.0 e mandar a entrada da cache fora.
+         // Recriar NAO cura: o proprio P1.132 mediu que ATRCacheDrop +
+         // IndicatorRelease + iATR devolvem o MESMO handle. Logo o simbolo
+         // ficava sem ATR de forma permanente, e o P1.108 ja tinha medido o
+         // custo disso: o candle nao e gravado no dataset
+         // (AI/DataLogger.mqh regressa no [DATA] SEM LEITURA antes do
+         // FileWrite) e em Core/ExecutionEngine.mqh o armPts cai para
+         // StoplessArmMinPoints, um fail-open no portao MinSimulationRR.
+         //
+         // CORRECCAO: quando o valor do handle e fisicamente impossivel, a
+         // funcao que ja existe para este fim - ATRFromRates(), True Range +
+         // suavizacao de Wilder sobre a PROPRIA serie do simbolo, sem handle
+         // nenhum - passa a ser tentada ANTES de desistir. Se devolver um valor
+         // plausivel pela MESMA banda do P1.112, e esse o valor devolvido; se
+         // tambem for impossivel, devolve-se 0.0 como antes (fail-closed, nada
+         // inventado). A falha e contada no mecanismo do P1.132, portanto ao
+         // fim de ATR_IDENTITY_MAX_FAIL leituras provadas o simbolo passa a
+         // rates-only e deixa de pedir handles de todo.
+         // Nenhum limite, lote, alvo, stop, spread, preco, RR, regra de
+         // entrada ou de saida, ou parametro de risco e alterado: muda apenas
+         // de ONDE vem o ATR quando o handle esta provado errado, e hoje esse
+         // caminho devolve zero.
+         //==================================================
+         double atrDaSerieGuarda = ATRFromRates(symbol, (ENUM_TIMEFRAMES)Period(), VOLATILITY_ATR_PERIOD);
+
+         if(atrDaSerieGuarda > 0.0 &&
+            (atrDaSerieGuarda / precoAtual) * 100.0 <= ATR_MAX_PLAUSIBLE_PCT)
+           {
+            ATRIdentityFail(symbol, result, atrDaSerieGuarda);
+
+            if(AccountLogGatePodeImprimir("atr_serie_assume_" + symbol + "_" + IntegerToString((long)__DATETIME__), 3600))
+               Print("[ATR] SERIE ASSUME | ", symbol,
+                     " | handle provado errado | doHandle=", DoubleToString(result, symbolDigits),
+                     " | daSerie=", DoubleToString(atrDaSerieGuarda, symbolDigits),
+                     " | ATR%serie=", DoubleToString((atrDaSerieGuarda / precoAtual) * 100.0, 2),
+                     " | handle=", IntegerToString(handle),
+                     " | barsCalc=", IntegerToString(BarsCalculated(handle)),
+                     " | barrasSerie=", IntegerToString(Bars(symbol, (ENUM_TIMEFRAMES)Period())),
+                     " | devolvido=daSerie | grafico=", _Symbol);
+
+            return NormalizeDouble(atrDaSerieGuarda, symbolDigits);
+           }
+
          return 0.0;
         }
      }
@@ -881,19 +1194,13 @@ double GetATR()
 void ReleaseATR()
 {
 
-   ATRReleaseSymbolHandles();   // v1.2.149 - P1.108
+   // v1.2.207 - P1.3602 / P0-c: o numero em volatilityATRHandle e o MESMO que
+   // a cache por simbolo guarda. ATRReleaseSymbolHandles ja o devolve ao
+   // terminal (e so se ainda for nosso), portanto libertar outra vez aqui
+   // devolveria um numero que ja nao pertence a este programa.
+   ATRReleaseSymbolHandles();
 
-   if(volatilityATRHandle != INVALID_HANDLE)
-   {
-
-      IndicatorRelease(
-         volatilityATRHandle
-      );
-
-
-      volatilityATRHandle = INVALID_HANDLE;
-
-   }
+   volatilityATRHandle = INVALID_HANDLE;
 
 }
 

@@ -1,5 +1,5 @@
 //==================================================
-// XAU_AI_PRO v1.2.238
+// XAU_AI_PRO v1.2.259
 //==================================================
 
 #property strict
@@ -33,7 +33,15 @@
 // 1.2.210 -> "1.410". Nao altera comportamento, lote, alvo, stop, spread,
 
 // preco nem risco: corrige apenas o numero que o produto declara sobre si.
-#property version   "1.439"
+// v1.2.253 (01/12/2026) - P1.3641 publicado: o EventTradeRejected do lote
+// nulo passa pela MESMA decisao do DiagGate que ja abafava o Print, para a
+// repeticao identica nao inflar a metrica ExecFail. A recusa NAO mudou.
+// v1.2.259 (01/12/2026) - P1.3683: trinco exclusivo (mutex por flags de
+// partilha, medido no build 6363) na escrita do dataset.csv. Fim da
+// sobreposicao que corrompia 5,35% das linhas (8,5% nas ultimas 3.000).
+// v1.2.258 (01/12/2026) - P1.3680+P1.3681: piso da memoria no score
+// (LearningScoreFloor) e escrita do dataset.csv sem EOF em cache.
+#property version   "1.459"
 
 #include <Trade/Trade.mqh>
 
@@ -282,6 +290,209 @@ int ConsecutiveWins     = 0;
 //==================================================
 datetime g_streakBrakeUntil = 0;   // fim da pausa (0 = sem pausa)
 datetime g_streakBrakeLogAt = 0;   // throttle do log de bloqueio
+datetime g_streakScanAt     = 0;   // throttle da recontagem por historico
+
+// v1.2.255 (01/12/2026) - P1b-2: o freio passa a ter estado PARTILHADO.
+// MEDIDO em 01/12/2026: a recontagem por historico e' exacta, mas cada
+// instancia so a corre a cada 60 s (g_streakScanAt). Quem fecha a perda arma
+// o freio no mesmo segundo (StreakBrakeOnLoss); as outras 12 instancias
+// continuam com g_streakBrakeUntil=0 ate ao seu proximo scan - havia portanto
+// uma janela cega de ate 60 s em que qualquer das outras podia abrir entrada.
+// O ficheiro comum fecha essa janela a <=2 s. O historico continua a ser a
+// autoridade: o ficheiro so ADIANTA um valor que o historico ja' confirma,
+// nunca inventa um.
+#define STREAK_STATE_FILE "streak_state.csv"
+datetime g_streakPublishAt  = 0;     // ultimo valor publicado (evita escrita repetida)
+datetime g_streakFileAt     = 0;     // throttle de leitura do ficheiro comum
+bool     g_streakWasArmed   = false; // ja armou nesta sessao (anuncia o fim UMA vez)
+
+// Escreve o estado do freio no ficheiro comum. Uma linha, campos com ';':
+//   <epoch ate>;<perdas seguidas>;<epoch gravacao>;<simbolo>
+// Aberto a leitores concorrentes (FILE_SHARE_READ): 13 instancias leem
+// enquanto uma escreve. Nao decide nada, so publica.
+void StreakStatePublish(datetime ate, int perdas)
+  {
+   if(ate <= 0 || ate == g_streakPublishAt)
+      return;   // nada mudou: nao reescreve (evita 13 escritas por minuto)
+
+   int h = FileOpen(STREAK_STATE_FILE,
+                    FILE_WRITE|FILE_TXT|FILE_ANSI|FILE_COMMON|FILE_SHARE_READ);
+   if(h == INVALID_HANDLE)
+      return;
+
+   FileWriteString(h, (string)(long)ate + ";" + (string)perdas + ";"
+                       + (string)(long)TimeCurrent() + ";" + _Symbol + "\r\n");
+   FileClose(h);
+
+   g_streakPublishAt = ate;
+  }
+
+// Le o estado partilhado. Devolve true SO quando ha uma pausa NO FUTURO.
+// Um valor ja' vencido e' lixo de um dia anterior e e' ignorado de proposito:
+// adoptar um "ate" no passado faria a pausa existir outra vez.
+bool StreakStateLoad(datetime &ateOut, int &perdasOut)
+  {
+   ateOut    = 0;
+   perdasOut = 0;
+
+   int h = FileOpen(STREAK_STATE_FILE,
+                    FILE_READ|FILE_TXT|FILE_ANSI|FILE_COMMON|FILE_SHARE_READ|FILE_SHARE_WRITE);
+   if(h == INVALID_HANDLE)
+      return(false);
+
+   string linha = FileReadString(h);
+   FileClose(h);
+
+   if(StringLen(linha) < 3)
+      return(false);
+
+   string p[];
+   if(StringSplit(linha, (ushort)59, p) < 2)
+      return(false);
+
+   ateOut    = (datetime)(long)StringToInteger(p[0]);
+   perdasOut = (int)StringToInteger(p[1]);
+
+   return(ateOut > TimeCurrent());
+  }
+
+// P1b (01/12/2026): o contador era POR INSTANCIA (uma por grafico) e a pausa so
+// existia no grafico que detetou o fecho. MEDIDO em 30/11/2026 23:25:49: armou
+// no USDCHF e o mestre (USDSEK) abriu XAUUSD 4 s depois. O numero passa a ser
+// DERIVADO do historico da conta - as 13 instancias chegam ao mesmo valor, sem
+// estado partilhado e sem contar o mesmo deal duas vezes.
+bool StreakBrakeRecompute()
+  {
+   if(!EnableStreakBrake || StreakBrakeLosses <= 0 || StreakBrakePauseMinutes <= 0)
+      return(false);
+
+   datetime agora = TimeCurrent();
+   datetime desde = agora - (7 * 24 * 3600);
+
+   if(!HistorySelect(desde, agora + 60))
+      return(false);
+
+   int total = HistoryDealsTotal();
+
+   double   lucros[];
+   datetime fechos[];
+   long     posids[];
+   int      n = 0;
+
+   // Agrega por POSICAO (DEAL_POSITION_ID): o lucro real inclui a comissao
+   // cobrada no deal de ENTRADA, que vive noutro deal. A ordem do historico
+   // deixa de ser assumida - cada posicao tem o seu fecho e as posicoes sao
+   // comparadas por TEMPO, nao por indice.
+   for(int i = 0; i < total; i++)
+     {
+      ulong d = HistoryDealGetTicket(i);
+      if(d == 0)
+         continue;
+
+      if((long)HistoryDealGetInteger(d, DEAL_MAGIC) != (long)MagicNumber)
+         continue;
+
+      long pid = (long)HistoryDealGetInteger(d, DEAL_POSITION_ID);
+      double valor = HistoryDealGetDouble(d, DEAL_PROFIT)
+                   + HistoryDealGetDouble(d, DEAL_SWAP)
+                   + HistoryDealGetDouble(d, DEAL_COMMISSION);
+
+      int idx = -1;
+      for(int k = 0; k < n; k++)
+         if(posids[k] == pid)
+           {
+            idx = k;
+            break;
+           }
+
+      if(idx < 0)
+        {
+         ArrayResize(lucros, n + 1);
+         ArrayResize(fechos, n + 1);
+         ArrayResize(posids, n + 1);
+         idx         = n;
+         posids[idx] = pid;
+         lucros[idx] = 0.0;
+         fechos[idx] = 0;
+         n++;
+        }
+
+      lucros[idx] += valor;
+
+      ENUM_DEAL_ENTRY entrada = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(d, DEAL_ENTRY);
+      if(entrada == DEAL_ENTRY_OUT || entrada == DEAL_ENTRY_OUT_BY || entrada == DEAL_ENTRY_INOUT)
+        {
+         datetime t = (datetime)HistoryDealGetInteger(d, DEAL_TIME);
+         if(t > fechos[idx])
+            fechos[idx] = t;
+        }
+     }
+
+   int      perdas      = 0;
+   datetime ultimoFecho = 0;
+
+   if(n > 0)
+     {
+      int marcado[];
+      ArrayResize(marcado, n);
+      ArrayInitialize(marcado, 0);
+
+      // Do fecho mais recente para tras, ate ao primeiro resultado >= 0.
+      // Conta TODAS as perdas seguidas (o contador deixa de ficar capado em
+      // StreakBrakeLosses): quem trava e a comparacao, nao o numero guardado.
+      while(perdas < n)
+        {
+         int melhor = -1;
+
+         for(int k = 0; k < n; k++)
+           {
+            if(marcado[k] != 0 || fechos[k] <= 0)   // posicao aberta nao entra
+               continue;
+            if(melhor < 0 || fechos[k] > fechos[melhor])
+               melhor = k;
+           }
+
+         if(melhor < 0)
+            break;
+
+         marcado[melhor] = 1;
+
+         if(lucros[melhor] >= 0.0)
+            break;                                // sequencia interrompida
+
+         perdas++;
+         if(ultimoFecho == 0)
+            ultimoFecho = fechos[melhor];
+        }
+     }
+
+   ConsecutiveLosses = perdas;
+
+   // v1.2.255 (01/12/2026) - P1b-3: a pausa NUNCA e' reescrita no passado.
+   // Defeito latente medido em 01/12/2026 por leitura do codigo: com o ultimo
+   // fecho AINDA em perda passados os StreakBrakePauseMinutes, cada scan
+   // recalculava ate = ultimoFecho + 240 min (no PASSADO), a comparacao
+   // "agora >= g_streakBrakeUntil" ficava verdadeira e a linha
+   // "[STREAK] pausa encerrada" saia outra vez, 1x/min/instancia = 13/min na
+   // frota, indefinidamente, sem nada estar armado. Agora a pausa so existe
+   // enquanto estiver no FUTURO; quando vence, o valor volta a 0.
+   datetime ate = ultimoFecho + (StreakBrakePauseMinutes * 60);
+
+   if(perdas >= StreakBrakeLosses && ultimoFecho > 0 && ate > agora)
+     {
+      g_streakBrakeUntil = ate;
+      g_streakWasArmed   = true;
+     }
+   else
+      g_streakBrakeUntil = 0;
+
+   // publica so quando ha pausa activa: o valor 0 nao precisa de viajar,
+   // porque quem le o ficheiro trata ausencia/vencido como "sem pausa"
+   if(g_streakBrakeUntil > 0)
+      StreakStatePublish(g_streakBrakeUntil, perdas);
+
+   return(true);
+  }
 
 // true = pode abrir novas entradas. false = pausa por sequencia perdedora
 // ainda em curso. Nunca interfere na gestao das posicoes ja abertas.
@@ -290,16 +501,45 @@ bool StreakBrakeAllowsEntry()
    if(!EnableStreakBrake || StreakBrakeLosses <= 0 || StreakBrakePauseMinutes <= 0)
       return(true);
 
+   datetime agora = TimeCurrent();
+
+   // Recontagem barata (1x por minuto e por instancia). Apanha o fecho que
+   // outra instancia registou, a expiracao da pausa e o reinicio do terminal.
+   // v1.2.255 (01/12/2026) - P1b-5: janela cega de 60 s fechada a 2 s. Le o
+   // estado que outra instancia acabou de publicar. Custa um FileOpen de uma
+   // linha por instancia a cada 2 s; o historico continua a mandar no scan.
+   if(g_streakFileAt == 0 || agora - g_streakFileAt >= 2)
+     {
+      g_streakFileAt = agora;
+
+      datetime ateF  = 0;
+      int      perdF = 0;
+
+      if(StreakStateLoad(ateF, perdF) && ateF > g_streakBrakeUntil)
+        {
+         g_streakBrakeUntil = ateF;
+         if(perdF > ConsecutiveLosses)
+            ConsecutiveLosses = perdF;
+         g_streakWasArmed = true;
+        }
+     }
+   if(g_streakScanAt == 0 || agora - g_streakScanAt >= 60)
+     {
+      g_streakScanAt = agora;
+      StreakBrakeRecompute();
+     }
+
    if(g_streakBrakeUntil == 0)
       return(true);
-
-   datetime agora = TimeCurrent();
 
    if(agora >= g_streakBrakeUntil)
      {
       g_streakBrakeUntil = 0;
-      ConsecutiveLosses  = 0;
-      Print("[STREAK] pausa encerrada | novas entradas liberadas");
+      if(g_streakWasArmed)   // UMA linha por pausa, nao uma por minuto
+        {
+         Print("[STREAK] pausa encerrada | novas entradas liberadas");
+         g_streakWasArmed = false;
+        }
       return(true);
      }
 
@@ -313,28 +553,26 @@ bool StreakBrakeAllowsEntry()
    return(false);
   }
 
-// Chamado a cada perda fechada: arma/renova a pausa ao atingir o limite.
-void StreakBrakeOnLoss()
+// Chamado a cada perda fechada: forca a recontagem e anuncia a pausa quando o
+// limite cai. `ticketFecho` devolve a selecao de historico a quem chamou.
+void StreakBrakeOnLoss(ulong ticketFecho)
   {
    if(!EnableStreakBrake || StreakBrakeLosses <= 0 || StreakBrakePauseMinutes <= 0)
       return;
 
-   if(ConsecutiveLosses < StreakBrakeLosses)
-      return;
+   datetime ateAntes = g_streakBrakeUntil;
 
-   datetime agora = TimeCurrent();
-   datetime ate   = agora + (StreakBrakePauseMinutes * 60);
+   g_streakScanAt = 0;                 // forca recontagem imediata
+   StreakBrakeRecompute();
 
-   if(ate <= g_streakBrakeUntil)
-      return;
+   if(ticketFecho > 0)
+      HistoryDealSelect(ticketFecho);  // RiscoDaPosicao/este bloco trocam a selecao
 
-   g_streakBrakeUntil = ate;
-
-   Print("[STREAK] FREIO ARMADO | perdas seguidas=", ConsecutiveLosses,
-         " | sem novas entradas por ", StreakBrakePauseMinutes, " min",
-         " | ate ", TimeToString(ate, TIME_DATE|TIME_MINUTES));
+   if(g_streakBrakeUntil > 0 && g_streakBrakeUntil != ateAntes)
+      Print("[STREAK] FREIO ARMADO | perdas seguidas=", ConsecutiveLosses,
+            " | sem novas entradas por ", StreakBrakePauseMinutes, " min",
+            " | ate ", TimeToString(g_streakBrakeUntil, TIME_DATE|TIME_MINUTES));
   }
-
 //==================================================
 // PERFORMANCE
 //==================================================
@@ -1167,6 +1405,32 @@ int OnInit()
    PeakEquity = AccountInfoDouble(ACCOUNT_EQUITY);
    // v1.2.10: recupera trades do dia, sequencia e PICO de equity do mesmo dia
    SessionStateRestore();
+   // v1.2.255 (01/12/2026) - P1b-4: o arranque passa a consultar o freio.
+   // MEDIDO em 01/12/2026 10:52:32: 13 instancias fizeram OnInit com
+   // g_streakBrakeUntil=0 e a primeira entrada pos-reinicio (USDSGD, 26 s
+   // depois) nao consultou historico nenhum. Sem esta chamada o reinicio de
+   // terminal e' o SEGUNDO caminho silencioso para dentro da pausa.
+   g_streakFileAt = 0;
+   g_streakScanAt = 0;
+     {
+      datetime ateInit  = 0;
+      int      perdInit = 0;
+
+      if(StreakStateLoad(ateInit, perdInit))
+        {
+         g_streakBrakeUntil = ateInit;
+         ConsecutiveLosses  = perdInit;
+         g_streakWasArmed   = true;
+        }
+
+      StreakBrakeRecompute();
+      g_streakScanAt = TimeCurrent();
+
+      Print("[STREAK] estado no arranque | perdas seguidas=", ConsecutiveLosses,
+            " | pausa ate ",
+            (g_streakBrakeUntil > 0 ? TimeToString(g_streakBrakeUntil, TIME_DATE|TIME_MINUTES)
+                                    : "nenhuma"));
+     }
 //------------------------------------------------
 // F2.9 (v1.2.179) - FONTE UNICA do limite de frescura
 //------------------------------------------------
@@ -1712,7 +1976,37 @@ void OnTick()
       if(_agoraStale - g_lastEventStale >= 300)
         {
          if(AllowBlockPrint())
-            Print("[TRADE BLOCK] COTACAO VELHA | ", CStalenessGuard::Diagnostico(_Symbol), " | preco parado nao opera");
+            {
+            // v1.2.249 (30/11/2026): o preco parado NAO e' sempre avaria.
+            // MEDIDO em 30/11 as 10:16 no grafico USDBRL: idade=231380s
+            // (64 h) era exactamente o fim de semana - a sessao do par
+            // estava encerrada e as 10:30:29 o feed voltou com idade=0s.
+            // Sessao fechada passa a [FEED] (esperado, 1x/hora); avaria
+            // (sessao aberta e preco parado) continua [TRADE BLOCK] e
+            // agora tenta reanimar a subscricao. O veto e' o mesmo nos
+            // dois casos: preco parado nao opera.
+            static datetime _ultimoFechado = 0;
+
+            if(!CStalenessGuard::MercadoAberto(_Symbol))
+              {
+               if(_agoraStale - _ultimoFechado >= 3600)
+                 {
+                  _ultimoFechado = _agoraStale;
+                  if(AllowBlockPrint())
+                     Print("[FEED] MERCADO FECHADO | ", CStalenessGuard::Diagnostico(_Symbol),
+                           " | sessao encerrada: preco parado e esperado, sem entrada");
+                 }
+              }
+            else
+              {
+               if(AllowBlockPrint())
+                  Print("[TRADE BLOCK] COTACAO VELHA | ", CStalenessGuard::Diagnostico(_Symbol), " | preco parado nao opera");
+
+               if(CStalenessGuard::Reanimar(_Symbol))
+                  Print("[FEED] REANIMADO | ", CStalenessGuard::Diagnostico(_Symbol),
+                        " | subscricao renovada, tick fresco");
+              }
+            }
          g_lastEventStale = _agoraStale;
         }
       return;
@@ -1805,7 +2099,10 @@ void OnTick()
 // Market Intelligence (sessoes, calendario, fechamento, score)
 //------------------------------------------------
 
-   UpdateMarketContext();
+   // v1.2.249: contexto de mercado alimenta a DECISAO. Quem nao decide (nao e'
+   // dona do pipeline) nao precisa de o recalcular - ver FleetLightMode().
+   if(!FleetLightMode())
+      UpdateMarketContext();
 
 //------------------------------------------------
 // v1.2.138 P2.24: o retrato de MARKET INTELLIGENCE estava calculado e
@@ -2004,6 +2301,53 @@ double RiscoDaPosicao(ulong positionId, double volumeFechado)
 //+------------------------------------------------------------------+
 //|                                                                  |
 //+------------------------------------------------------------------+
+//+------------------------------------------------------------------+
+//| v1.2.253 (30/11/2026) - P1.3600: DEDUP DE DEAL ATOMICO            |
+//|                                                                  |
+//| O dedup inter-instancia era CHECK-THEN-ACT:                      |
+//|   if(GlobalVariableCheck(gv)) return;  GlobalVariableSet(gv,1.0); |
+//| MEDIDO em 30/11: 25 linhas [TRADE] OPEN para 6 deals, porque ~4    |
+//| instancias passavam o Check antes do primeiro Set. Tudo o que      |
+//| vem depois do dedup (TradesToday, EventTradeOpen,                  |
+//| CSmartExecution::Synchronize, InsertTrade, ModelLogTradeUsage)     |
+//| corria em duplicado e inflacionava a contabilidade de risco.       |
+//|                                                                  |
+//| Passa a haver uma reclamacao por CAS (GlobalVariableSetOnCondition |
+//| e indivisivel): 0.0 significa LIVRE e o proprio ticket do deal e   |
+//| o carimbo de quem reclamou. Quem perde o CAS nao trata o deal.     |
+//+------------------------------------------------------------------+
+bool DealClaimFirst(string prefix, ulong deal)
+  {
+   if(deal == 0)
+      return(false);
+
+   // No testador ha uma unica instancia: nada a arbitrar.
+   if(MQLInfoInteger(MQL_TESTER) != 0)
+      return(true);
+
+   string gv      = prefix + IntegerToString((long)deal);
+   double carimbo = (double)(long)deal;   // ticket exato em double (< 2^53)
+
+   if(carimbo <= 0.0)
+      return(false);
+
+   if(GlobalVariableSetOnCondition(gv, carimbo, 0.0))
+      return(true);
+
+   // Primeira utilizacao: SetOnCondition nao cria a variavel. Cria-se em
+   // LIVRE (0.0) e tenta-se o CAS outra vez - as duas partes escrevem o
+   // mesmo valor, por isso a criacao nao pode apagar uma reclamacao feita.
+   if(!GlobalVariableCheck(gv))
+     {
+      GlobalVariableSet(gv, 0.0);
+
+      if(GlobalVariableSetOnCondition(gv, carimbo, 0.0))
+         return(true);
+     }
+
+   return(false);
+  }
+
 void OnTradeTransaction(
    const MqlTradeTransaction &trans,
    const MqlTradeRequest &request,
@@ -2049,13 +2393,10 @@ void OnTradeTransaction(
          (manualEntry == DEAL_ENTRY_OUT || manualEntry == DEAL_ENTRY_OUT_BY))
         {
          // Uma vez por deal, mesmo com varios graficos com o EA anexado.
-         string gvManual = "XAI_PRO_MDEAL_" + IntegerToString((long)deal);
-
-         if(MQLInfoInteger(MQL_TESTER) != 0 || !GlobalVariableCheck(gvManual))
+         // v1.2.253 (30/11/2026) - P1.3600: mesma reclamacao atomica do deal
+         // do EA; o registo de aprendizado tambem corria em duplicado.
+         if(DealClaimFirst("XAI_PRO_MDEAL_", deal))
            {
-            if(MQLInfoInteger(MQL_TESTER) == 0)
-               GlobalVariableSet(gvManual, 1.0);
-
             string manualSymbol = HistoryDealGetString(deal, DEAL_SYMBOL);
             double manualProfit = HistoryDealGetDouble(deal, DEAL_PROFIT);
 
@@ -2075,11 +2416,12 @@ void OnTradeTransaction(
       return;
      }
 
-   string gvDeal = "XAI_PRO_DEAL_" + IntegerToString((long)deal);
-   if(MQLInfoInteger(MQL_TESTER)==0 && GlobalVariableCheck(gvDeal))
+   // v1.2.253 (30/11/2026) - P1.3600: reclamacao ATOMICA por deal.
+   // O par GlobalVariableCheck + GlobalVariableSet nao era indivisivel: varias
+   // instancias passavam o Check antes do primeiro Set e todas seguiam para a
+   // contabilidade. DealClaimFirst() faz o mesmo com CAS.
+   if(!DealClaimFirst("XAI_PRO_DEAL_", deal))
       return;
-   if(MQLInfoInteger(MQL_TESTER)==0)
-      GlobalVariableSet(gvDeal, 1.0);
 
    string symbol =
       HistoryDealGetString(
@@ -2291,7 +2633,7 @@ void OnTradeTransaction(
          ConsecutiveWins=0;
 
          // v1.2.20: freio de sequencia perdedora
-         StreakBrakeOnLoss();
+         StreakBrakeOnLoss(deal);
         }
 
       //------------------------------------------------
@@ -2645,6 +2987,13 @@ void OnTimer()
    if(SymbolsPending)
       UpdateSymbolManager();
 
+//------------------------------------------------
+// v1.2.252: recarrega o universo se o ficheiro mudou.
+// O universo deixa de depender da input Symbols, logo deixar de
+// exigir reanexar o EA - que e o que custa o bit por grafico.
+//------------------------------------------------
+   SymbolManagerHotReload();
+
    CRecoveryManager::Run();
 
 // ETAPA 12 - failure mode (recuperacion automatica)
@@ -2693,7 +3042,58 @@ void OnTimer()
 
     bool cotacaoVelhaAgora = CStalenessGuard::CotacaoVelha(_Symbol);
 
-    if(cotacaoVelhaAgora && !s_cotacaoVelhaPublicada)
+    //------------------------------------------------
+    // v1.2.249 (30/11/2026) - REANIMACAO ACTIVA DO FEED
+    //------------------------------------------------
+    // Ate aqui o guarda so VETAVA. Com a sessao aberta e o preco parado, o
+    // OnTick nao corre (sem tick nao ha evento) e nada voltava a pedir
+    // cotacoes ao servidor por iniciativa do EA: o simbolo ficava parado ate
+    // alguem recarregar o grafico. Aqui, no timer de 30 s (que nao depende de
+    // tick), a subscricao e' renovada e o historico recente pedido. Uma
+    // tentativa por minuto, so com a sessao ABERTA - sessao encerrada nao se
+    // reanima porque nao ha feed para pedir. Publica-se o desfecho, nao a
+    // tentativa: falha a 1x/30 min, sucesso na hora.
+    if(cotacaoVelhaAgora && CStalenessGuard::MercadoAberto(_Symbol))
+      {
+       static datetime s_reanimacaoAviso  = 0;
+       static datetime s_reanimacaoFalhou = 0;
+       datetime agoraReanimar = TimeLocal();
+
+       if(s_reanimacaoAviso == 0 || (agoraReanimar - s_reanimacaoAviso) >= 60)
+         {
+          s_reanimacaoAviso = agoraReanimar;
+
+          if(CStalenessGuard::Reanimar(_Symbol))
+            {
+             Print("[FEED] REANIMADO (timer) | ", CStalenessGuard::Diagnostico(_Symbol),
+                   " | subscricao renovada, tick fresco outra vez");
+            }
+          else if(s_reanimacaoFalhou == 0 || (agoraReanimar - s_reanimacaoFalhou) >= 1800)
+            {
+             s_reanimacaoFalhou = agoraReanimar;
+             Print("[FEED] REANIMACAO FALHOU (timer) | ", CStalenessGuard::Diagnostico(_Symbol),
+                   " | SymbolSelect+CopyRates sem tick fresco | nova tentativa em 60s");
+            }
+         }
+      }
+
+    // v1.2.249: sessao encerrada e' o caso ESPERADO (fim de semana, feriado,
+    // fora de horas do par) e nao uma avaria - ver MercadoAberto() em
+    // Core/StalenessGuard.mqh. Publica-se na transicao, sem [TRADE BLOCK] e
+    // sem lembrete horario. O veto a operar e' o mesmo.
+    bool mercadoFechadoAgora = !CStalenessGuard::MercadoAberto(_Symbol);
+
+    if(cotacaoVelhaAgora && mercadoFechadoAgora)
+      {
+       if(!s_cotacaoVelhaPublicada)
+         {
+          s_cotacaoVelhaPublicada = true;
+          s_cotacaoVelhaAviso     = TimeLocal();
+          Print("[FEED] MERCADO FECHADO (timer) | ", CStalenessGuard::Diagnostico(_Symbol),
+                " | sessao encerrada: preco parado e esperado, sem entrada");
+         }
+      }
+    else if(cotacaoVelhaAgora && !s_cotacaoVelhaPublicada)
       {
        s_cotacaoVelhaPublicada = true;
        s_cotacaoVelhaAviso     = TimeLocal();
@@ -2711,7 +3111,7 @@ void OnTimer()
       {
        s_cotacaoVelhaPublicada = false;
        s_cotacaoVelhaAviso     = 0;
-       Print("[TRADE BLOCK] COTACAO VOLTOU (timer) | ", CStalenessGuard::Diagnostico(_Symbol),
+       Print("[FEED] COTACAO VOLTOU (timer) | ", CStalenessGuard::Diagnostico(_Symbol),
              " | feed vivo outra vez, o OnTick volta a decidir");
       }
    }
@@ -2740,7 +3140,10 @@ void OnTimer()
      {
       // v1.2.10: atualiza o aprendizado com o historico real
       // (throttle interno de 1 hora por conta)
-      AILearningImportHistory(LearningHistoryDays);
+      // v1.2.249: o historico de aprendizado e' da CONTA e ja tem throttle de
+      // 1 hora por conta; o import em si varre 180 dias. Fica na dona.
+      if(!FleetLightMode())
+         AILearningImportHistory(LearningHistoryDays);
 
       CScheduler::Run();
      }
@@ -2760,7 +3163,10 @@ void OnTimer()
 // python/database. Throttle interno de 15s.
 //------------------------------------------------
 
-   SystemStatusUpdate();
+   // v1.2.249: o estado do sistema e' da CONTA, nao do grafico. A dona do
+   // pipeline publica-o; as outras instancias escreviam o mesmo JSON.
+   if(!FleetLightMode())
+      SystemStatusUpdate();
 
 //------------------------------------------------
 // RESUMO PARA O OPERADOR (v1.2.19)
@@ -2780,17 +3186,32 @@ void OnTimer()
 // segundo, entao chamar nos dois lugares nao duplica leitura de disco.
 //------------------------------------------------
 
-   ExternalBridgePoll();
-   CopilotHubPoll();
+   // v1.2.251 (30/11/2026) - MODO LEVE DA FROTA: a ponte externa e o hub
+   // Copilot sao chamadas de REDE por instancia. Nesta frota ambas estao
+   // desligadas por input, mas cada uma das 13 instancias as avaliava a cada
+   // 30 s. Passam a correr so na dona do pipeline; as restantes ficam em modo
+   // leve e nao geram trafego nem journal redundante.
+   if(!FleetLightMode())
+     {
+      ExternalBridgePoll();
+      CopilotHubPoll();
+     }
 
 //------------------------------------------------
 // Salvar estatisticas
 //------------------------------------------------
 
    // v1.2.10: estado da sessao (throttle interno de 300s)
-   SessionStateStore();
+   // v1.2.251 (30/11/2026) - MODO LEVE DA FROTA: estado de sessao e desempenho
+   // sao estado da CONTA, nao da instancia. As 13 instancias gravavam o mesmo
+   // ficheiro a cada 30 s. So a dona do pipeline grava; as instancias leves
+   // continuam a LER o que ja existe (OnInit/OnDeinit mantem-se).
+   if(!FleetLightMode())
+     {
+      SessionStateStore();
 
-   PerformanceSave();
+      PerformanceSave();
+     }
 
 //------------------------------------------------
 // Health Monitor + Auditoria (ETAPA 6)

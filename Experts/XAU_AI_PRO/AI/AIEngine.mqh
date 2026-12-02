@@ -34,6 +34,19 @@ bool AILeituraReal()
    return(g_aiLeituraReal);
 }
 
+// v1.2.205 - P1.3610: selo da ULTIMA GetAIEngineSignal.
+// true = o gateway NAO tem previsao para o simbolo pedido (available=false,
+// sem ficheiro ou previsao vencida). Distingue "a IA nao tem modelo" de
+// "a IA olhou e disse nao": sem esta distincao, a recusa do gateway nos 15
+// pares sem modelo era lida como ordem de nao operar.
+bool g_aiSemPrevisao = false;
+
+// Verdadeiro quando a ultima leitura nao trouxe previsao nenhuma.
+bool AISemPrevisao()
+{
+   return(g_aiSemPrevisao);
+}
+
 double GetAIConfidence(int signal,string symbol="");
 bool   AITradeAllowed(string symbol="");
 int    GetAIEngineSignal(string symbol="");
@@ -64,6 +77,35 @@ bool AIGateRequired()
    return(!AllowTradeWithoutAI);
 }
 
+//--------------------------------------------------
+// v1.2.201 - P1.3600: O GATE DE IA FECHAVA EM SILENCIO.
+// Todas as linhas do forward saiam com o MESMO rotulo
+// "AI_UNAVAILABLE", mas eram tres causas distintas:
+//   (a) GetSignal==0 -> nao e IA, e ausencia de sinal;
+//   (b) confianca real abaixo do piso MinAIConfidence;
+//   (c) simbolos sem modelo publicado -> fallback
+//       capado em AIUnavailableConfidenceCap.
+// A sonda Tools/api-probe.ps1 devolvia HTTP 200 com
+// inferencia REAL (XAUUSD BUY conf=54.3) no mesmo
+// minuto em que o ledger dizia "IA indisponivel": o
+// rotulo mentia no caso (b).
+// Instrumentacao PURA: nenhum veredicto muda aqui, so
+// o motivo passa a ser dito. Uma linha por simbolo e
+// motivo a cada 600 s (gate por CONTA, P1.3522).
+//--------------------------------------------------
+void AIMotivoBloqueio(string symbol,string motivo,string detalhe)
+{
+   if(symbol=="")
+      symbol=_Symbol;
+
+   if(!AccountLogGatePodeImprimir("aigate_" + symbol + "_" + motivo, 600))
+      return;
+
+   PrintFormat("[AI] GATE FECHADO | %s | motivo=%s | %s | piso conf=%.1f | ia obrigatoria=%s | chao sem IA=%.1f",
+               symbol, motivo, detalhe, MinAIConfidence,
+               (AIGateRequired() ? "sim" : "nao"), AIUnavailableConfidenceCap);
+}
+
 bool AITradeAllowed(string symbol="")
 {
    if(symbol=="")
@@ -75,12 +117,34 @@ bool AITradeAllowed(string symbol="")
    int signal=GetSignal(symbol);
 
    if(signal==0)
+   {
+      AIMotivoBloqueio(symbol,"SEM SINAL",
+                       "GetSignal=0: sem leitura ou neutro, a IA nao entrou na decisao");
       return false;
+   }
 
    double confidence=GetAIConfidence(signal,symbol);
 
+   // v1.2.205 - P1.3610: o portao de IA nao fecha um simbolo que a IA nao
+   // avalia. Sem previsao publicada nao ha leitura para comparar com o piso
+   // nem probabilidade para vetar; o resto da ValidationEngine decide. Com
+   // previsao (mesmo NEUTRAL ou abaixo do piso) nada muda aqui.
+   if(AIFallbackToTechNoPrediction && !AILeituraReal())
+     {
+      if(AccountLogGatePodeImprimir("aigate_sem_modelo_" + symbol, 3600))
+         PrintFormat("[AI] GATE ABERTO | %s | sem previsao publicada: o portao de IA nao opina | conf=%.1f",
+                     symbol, confidence);
+
+      return true;
+     }
+
    if(confidence<MinAIConfidence)
+   {
+      AIMotivoBloqueio(symbol,"PISO DE CONFIANCA",
+                       StringFormat("conf=%.1f | leitura real=%s | sinal=%d",
+                                    confidence,(AILeituraReal() ? "sim" : "nao"),signal));
       return false;
+   }
 
    if(LoadAIPrediction(symbol))
    {
@@ -93,10 +157,18 @@ bool AITradeAllowed(string symbol="")
          return true;
 
       if(signal==1 && AI_Signal=="SELL")
+      {
+         AIMotivoBloqueio(symbol,"VETO DE IA",
+                          StringFormat("sinal=BUY e IA=SELL | conf=%.1f",confidence));
          return false;
+      }
 
       if(signal==-1 && AI_Signal=="BUY")
+      {
+         AIMotivoBloqueio(symbol,"VETO DE IA",
+                          StringFormat("sinal=SELL e IA=BUY | conf=%.1f",confidence));
          return false;
+      }
 
       double contra=
          (signal==1)?
@@ -104,7 +176,12 @@ bool AITradeAllowed(string symbol="")
          AI_BuyProbability;
 
       if(contra>GetAIVetoThreshold(symbol))
+      {
+         AIMotivoBloqueio(symbol,"PROBABILIDADE CONTRA",
+                          StringFormat("contra=%.3f > limite=%.3f | conf=%.1f",
+                                       contra,GetAIVetoThreshold(symbol),confidence));
          return false;
+      }
    }
 
    return true;
@@ -298,7 +375,14 @@ int GetAIEngineSignal(string symbol="")
       symbol=_Symbol;
 
    if(!LoadAIPrediction(symbol))
+     {
+      // v1.2.205 - P1.3610: nao ha previsao para ESTE simbolo. E ausencia
+      // de opiniao, nao um veredicto - quem chama decide o que fazer com isso.
+      g_aiSemPrevisao = true;
       return 0;
+     }
+
+   g_aiSemPrevisao = false;
 
    if(AI_Score<MinAIConfidence)
       return 0;
@@ -320,12 +404,14 @@ int GetAIEngineSignal(string symbol="")
    if(AI_Signal=="SELL" && AI_SellProbability>AI_BuyProbability)
       return -1;
 
-   // Fallback para as probabilidades: vale quando o sinal vier de um
-   // pipeline antigo, que mandava so os numeros.
-   if(AI_BuyProbability>AI_SellProbability+10)
+   // Fallback para as probabilidades: SO quando o payload nao traz texto
+   // (pipeline antigo). Verdicto textual explicito NUNCA e invertido por
+   // probabilidade: v1.2.245/P1.3677 - NEUTRAL com SELL 37.08 e BUY 12.08
+   // virava SELL -1 e, com AIHasSignalAuthority, o EA so podia vender.
+   if(AI_Signal=="" && AI_BuyProbability>AI_SellProbability+10)
       return 1;
 
-   if(AI_SellProbability>AI_BuyProbability+10)
+   if(AI_Signal=="" && AI_SellProbability>AI_BuyProbability+10)
       return -1;
 
    return 0;
@@ -397,8 +483,31 @@ int GetCombinedSignal(string symbol="")
       // Sem sinal da IA, NAO HAI FALLBACK TECNICO: e a diferenca entre
       // "operar guiado por IA" e "operar por tecnico com uma IA olhando".
       // Com a autoridade ligada e a IA calada, o certo e NAO operar.
+      //
+      // v1.2.205 - P1.3610: "a IA nao tem previsao" NAO e "a IA diz nao".
+      // MEDIDO em 11/11/2026 no forward vivo: o gateway so publica previsao
+      // para XAUUSD; nos outros 15 pares respondia available=false (edge
+      // abaixo do minimo / folds instaveis), e esta funcao devolvia 0 sempre
+      // - NoSignal=7146 contra sinais=553 no [SCANNER] RESUMO. Sem modelo
+      // publicado nao ha veredicto para respeitar, portanto o tecnico decide
+      // o simbolo (os restantes filtros continuam a valer). Com previsao,
+      // mesmo NEUTRAL ou abaixo do piso, a autoridade vale como antes.
       if(ai!=0)
          return ai;
+
+      if(AIFallbackToTechNoPrediction && AISemPrevisao())
+        {
+         if(tech!=0)
+           {
+            if(AccountLogGatePodeImprimir("ai_tech_nopred_" + symbol, 3600))
+               PrintFormat("[AI] SEM MODELO | %s | IA nao opina: tecnico decide | Signal=%d",
+                           symbol, tech);
+
+            return tech;
+           }
+
+         return 0;
+        }
 
       return 0;
      }

@@ -9,6 +9,12 @@
 
 extern CTrade trade;
 
+// v1.2.221 (23/11/2026) - P1.3653: SO A BANCA MEDIA PODE TER STOP A SUBIR.
+// GrowthPolicy.mqh entra no .mq5 DEPOIS deste ficheiro, portanto a funcao que
+// diz se o stop de protecao esta autorizado tem de ser declarada aqui antes
+// de ser usada. Quem a define e Management/GrowthPolicy.mqh.
+bool GrowthProtectStopEnabled();
+
 // Retorna o stop level do broker em pontos (fallback: BreakEvenOffset)
 double GetBreakEvenStopLevel(string symbol)
 {
@@ -18,7 +24,7 @@ double GetBreakEvenStopLevel(string symbol)
 
 void CheckBreakEven()
 {
-if(!EnableBreakEven)
+if(!EnableBreakEven || !GrowthProtectStopEnabled())
 return;
 
 for(int i = PositionsTotal() - 1; i >= 0; i--)

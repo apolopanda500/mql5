@@ -342,19 +342,50 @@ void CProductionChecklist::CheckSymbols()
 // INDICATORS (ATR + ADX + RSI reais)
 //==================================================
 
+//==================================================
+// v1.2.198 (10/11/2026) - P1.3597: ESTA CHECKLIST RECICLAVA 3 SLOTS POR GRAFICO
+//
+// MEDIDO a 10/11/2026: no arranque do perfil XAU_AI_PRO_15CHARTS_Q071 os 15
+// graficos entram em OnInit dentro do mesmo segundo (15:52:37) e esta funcao
+// criava e libertava iATR + iADX + iRSI em CADA um deles - 45 criacoes e 45
+// libertacoes de handle enquanto as caches de vida longa (ATR por simbolo,
+// ADX por simbolo, EMA de tendencia) estavam a nascer. O journal do mesmo
+// segundo mostra o resultado:
+//   [ATR] HANDLE RECRIADO | XAUUSD | erro=4807 (ERR_INDICATOR_WRONG_HANDLE)
+//   [ATR] HANDLE RECRIADO | GBPUSD | erro=4807 ... e em 12 dos 15 graficos
+// O terminal reaproveita os slots libertados (P1.123) e um handle de vida
+// longa passa a apontar para o indicador de outro tipo - e a assinatura que o
+// P1.3592 mediu como "o MESMO valor errado em familias diferentes".
+//
+// CORRECAO: os tres handles de diagnostico nascem UMA vez e ficam vivos ate ao
+// fim do programa (o terminal liberta-os ao descarregar o expert). Deixam de
+// haver libertacoes, logo deixam de haver slots para reciclar. O item 4 da
+// checklist continua a medir exactamente o mesmo: se os tres handles nascem,
+// PASS; se algum nao nascer, FAIL com a mesma mensagem.
+// Nenhum limite, lote, alvo, stop, spread, preco, RR, regra de entrada ou de
+// saida, ou parametro de risco e alterado.
+//==================================================
+
+static int g_chkATR = INVALID_HANDLE;
+static int g_chkADX = INVALID_HANDLE;
+static int g_chkRSI = INVALID_HANDLE;
+
 void CProductionChecklist::CheckIndicators()
 {
-   int hATR = iATR(_Symbol, PERIOD_CURRENT, ATRPeriod);
-   int hADX = iADX(_Symbol, PERIOD_CURRENT, ADXPeriod);
-   int hRSI = iRSI(_Symbol, PERIOD_CURRENT, RSIPeriod, PRICE_CLOSE);
+   if(g_chkATR == INVALID_HANDLE)
+      g_chkATR = iATR(_Symbol, PERIOD_CURRENT, ATRPeriod);
 
-   bool ok = (hATR != INVALID_HANDLE) && (hADX != INVALID_HANDLE) && (hRSI != INVALID_HANDLE);
+   if(g_chkADX == INVALID_HANDLE)
+      g_chkADX = iADX(_Symbol, PERIOD_CURRENT, ADXPeriod);
 
-   if(hATR != INVALID_HANDLE) IndicatorRelease(hATR);
-   if(hADX != INVALID_HANDLE) IndicatorRelease(hADX);
-   if(hRSI != INVALID_HANDLE) IndicatorRelease(hRSI);
+   if(g_chkRSI == INVALID_HANDLE)
+      g_chkRSI = iRSI(_Symbol, PERIOD_CURRENT, RSIPeriod, PRICE_CLOSE);
 
-   SetResult(4, ok, ok ? "ATR+ADX+RSI handles OK" : "Falha ao criar handles de indicadores");
+   bool ok = (g_chkATR != INVALID_HANDLE) && (g_chkADX != INVALID_HANDLE) && (g_chkRSI != INVALID_HANDLE);
+
+   // v1.2.198 - P1.3597: sem IndicatorRelease. Manter vivos e o que impede o
+   // slot de ser reaproveitado por outra familia de indicador.
+   SetResult(4, ok, ok ? "ATR+ADX+RSI handles OK (mantidos, sem reciclagem de slots)" : "Falha ao criar handles de indicadores");
 }
 
 //==================================================

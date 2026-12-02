@@ -37,7 +37,7 @@ input bool   LearningImportManualTrades = true;   // Inclui as operacoes manuais
 input bool   LearningImportExpertTrades = true;   // Inclui as operacoes do proprio EA
 input int    LearningHistoryDays        = 180;    // Janela do historico em dias
 input bool   EnableLearningBoost        = true;   // Usa a memoria para ajustar o score
-input bool   LearningPenaltyEnabled     = false;  // Permite que a memoria REDUZA o score
+input bool   LearningPenaltyEnabled     = true;  // Permite que a memoria REDUZA o score
 input bool   LearningDirBoostEnabled    = true;   // Considera o vies por direcao (BUY x SELL)
 input int    LearningDirMinTrades       = 3;      // Amostra minima por direcao para opinar
 input bool   EnableLearningHourBoost    = true;   // Considera o horario/sessao do trade
@@ -66,6 +66,24 @@ input double LearningPenaltyHourLotFactor= 0.75;  // Fator de lote na hora ruim
 // sem nunca vetar sozinha (o piso 0,90 tira no maximo 10% do score).
 input bool   EnableLearningHourScorePenalty = true;  // Hora historicamente ruim reduz o SCORE
 input double LearningHourScoreFloor        = 0.90;  // Piso do factor de hora no score (0,90-1,00)
+// P1.3680 (01/12/2026): O MESMO PISO PARA A MEMORIA DO SIMBOLO.
+// MEDIDO no journal do Strategy Tester (XAUUSD M5, 01/10..30/11/2026,
+// modelo m1 ohlc, build v1.2.257): "[LEARN] score ajustado | Score=53.28 ->
+// 35.43 | T=58 W=18 L=40 WR=31.0% MEM=-22.00 BOOST=0.70" seguido, no mesmo
+// minuto e em todos os minutos seguintes, de "DECISION BLOCKED |
+// Symbol=XAUUSD | Score=35.43 | Min=60.00". `MemoryBoost` devolve 0.70 com
+// `memoryStrength<=-20` e a memoria e `wins-losses` (18-40=-22), portanto um
+// historico ruim multiplicava o score por 0.70 e o 0.95 da hora levava o
+// factor total a 0.665: o sinal precisava de score bruto >= 90 para passar um
+// portao de 60. Isso CONTRARIA o invariante escrito nos inputs acima
+// ("PENALIDADE SEM VETO ... O score continua so incentivando (piso em 1.0)")
+// e cria um trinco de mao unica: o EA deixa de entrar, e como so aprende com
+// deals fechados, a memoria nunca se renova. Este piso limita a memoria a
+// tirar no maximo 10% do score - exactamente o que `LearningHourScoreFloor`
+// ja faz com a hora - e NAO desliga a penalidade: `LearningPenaltyEnabled`
+// continua a decidir se a memoria reduz o score e `EnableLearningLotPenalty`
+// continua a reduzir o LOTE (0.60/0.45) onde o historico e ruim.
+input double LearningScoreFloor            = 0.90;  // Piso do factor de memoria no score (0,90-1,00)
 
 //==================================================
 // CONSTANTES
@@ -1044,7 +1062,13 @@ double LearningHourLotPenalty(string symbol)
 // USO DA MEMORIA NO SCORE
 //
 // Por padrao o aprendizado apenas INCENTIVA
-// (LearningPenaltyEnabled=false): memoria negativa
+// (v1.2.14, rectificado no P1.3680): o desenho original era o aprendizado
+// apenas INCENTIVAR (piso boost>=1.0) e a penalidade ficar desligada por
+// omissao. O input `LearningPenaltyEnabled` acabou por ficar a `true`, e por
+// isso a memoria negativa PASSA a reduzir o score - o que e aceitavel desde
+// que nao vete, e e isso que `LearningScoreFloor` (0,90) garante agora. A
+// reducao de LOTE por historico ruim (`EnableLearningLotPenalty`, 0.60/0.45)
+// continua a ser o travão de risco onde ele faz sentido.
 // nao reduz o score, para nao reintroduzir bloqueios
 // globais no EA autonomo. O diario continua registrando
 // tudo, inclusive os erros.
@@ -1101,6 +1125,24 @@ double LearningAdjustedScore(string symbol, int signal, double score)
 
    if(boost<1.0 && !LearningPenaltyEnabled)
       boost=1.0;
+
+   // P1.3680 (01/12/2026): piso da memoria no score, simetrico ao piso da
+   // hora. Sem este piso a memoria sozinha levava o score a 0.70 (MEM<=-20)
+   // e, com a hora a 0.90, o factor total caia a 0.63 - um veto por
+   // construcao contra um portao de valor fixo. O bloco so actua quando a
+   // penalidade esta ligada (acima, boost ja foi forcado a 1.0 caso
+   // contrario), portanto nenhum caminho novo de score aparece com
+   // `LearningPenaltyEnabled=false`.
+   if(boost<1.0)
+     {
+      double pisoMemoria=LearningScoreFloor;
+
+      if(pisoMemoria<=0.0 || pisoMemoria>1.0)
+         pisoMemoria=0.90;      // valor invalido: usa o piso documentado
+
+      if(boost<pisoMemoria)
+         boost=pisoMemoria;
+     }
 
    double out=score*boost*LearningHourScoreFactor(symbol);   // v1.2.35 P1.6: hora no score
 

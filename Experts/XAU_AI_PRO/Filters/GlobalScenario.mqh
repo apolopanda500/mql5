@@ -492,6 +492,50 @@ bool CurrencyExposureGuard(string symbol, int signal, string &reason)
    double cap  = (MaxCorrelatedRiskPercent > 0.0)
                  ? balance * MaxCorrelatedRiskPercent / 100.0
                  : 0.0;
+   // v1.2.217 (D-221): PISO DE UM RISCO POR TRADE.
+   // Medido em 23/11/2026 na conta 391773676: balance 4,13 USD com
+   // MaxCorrelatedRiskPercent=3,0 produz teto de 0,12 USD, enquanto UMA
+   // entrada carrega RiskPerTradeUsd=0,30. Como 0,12 < 0,30, a guarda vetava
+   // TODA a entrada em qualquer simbolo com perna USD (15 dos 16 graficos):
+   // o EA ficava vivo, com a IA a ler, e nunca operava.
+   // O piso e o risco de UMA entrada. Enquanto a banca estiver na faixa
+   // pequena (balance < GrowthSmallLimitUsd) o teto nunca desce abaixo disso,
+   // portanto continua a caber no maximo UMA exposicao correlacionada por
+   // sentido: o contagio continua limitado, so deixa de ser menor do que
+   // aquilo que uma unica ordem ja arrisca. A partir de GrowthSmallLimitUsd o
+   // percentual volta a mandar sozinho.
+   if(MaxCorrelatedRiskPercent > 0.0 && cap > 0.0)
+     {
+      double riscoUnitario = RiskPerTradeUsd;
+
+      if(riscoUnitario <= 0.0 && RiskPerTradePercent > 0.0)
+         riscoUnitario = balance * RiskPerTradePercent / 100.0;
+
+      if(EnableGrowthPolicy && GrowthSmallLimitUsd > 0.0 &&
+         balance < GrowthSmallLimitUsd && riscoUnitario > cap)
+        {
+         static datetime ultimoAvisoPiso = 0;
+
+         if((TimeCurrent() - ultimoAvisoPiso) > 3600)
+           {
+            ultimoAvisoPiso = TimeCurrent();
+
+            PrintFormat("[CORRELACAO] piso de 1 risco por trade ativo | saldo=%.2f < %.2f | teto %.2f%% = %.2f -> %.2f USD | risco por trade=%.2f",
+                        balance, GrowthSmallLimitUsd,
+                        MaxCorrelatedRiskPercent,
+                        balance * MaxCorrelatedRiskPercent / 100.0,
+                        riscoUnitario, riscoUnitario);
+           }
+
+         cap = riscoUnitario;
+        }
+     }
+
+   // Tolerancia de 1% (minimo 0,01 USD): o risco nominal e recalculado a
+   // partir de preco, tick value e lote, por isso 0,30 pode sair 0,3000001.
+   // Sem folga, o piso vetaria a primeira entrada por arredondamento.
+   double folga = (cap > 0.0) ? MathMax(0.01, cap * 0.01) : 0.0;
+
    double novo = GlobalNominalRiskUsd();
    int    dir  = (signal == 1) ? 1 : -1;
 
@@ -514,7 +558,7 @@ bool CurrencyExposureGuard(string symbol, int signal, string &reason)
          return(false);
       }
 
-      if(cap > 0.0 && (atual + novo) > cap)
+      if(cap > 0.0 && (atual + novo) > (cap + folga))
       {
          reason = "CORRELACAO | " + ccy + (lado > 0 ? " LONGA" : " CURTA") +
                   " risco " + DoubleToString(atual, 2) +
@@ -744,6 +788,14 @@ bool IsAvoidedHourGlobal(string symbol="")
 {
    if(symbol == "")
       symbol = _Symbol;
+
+   // 24/11/2026 - DECISAO DO DONO: trava de horario DESLIGADA.
+   // O interruptor mestre e um input NOVO (nao existe nos .chr dos graficos),
+   // portanto o reload aplica-lhe o default `false` e as listas guardadas nos
+   // graficos (EnableAvoidHoursGMT=true, AvoidHoursGMT=9,11,14,18,20,22)
+   // deixam de conseguir vetar entrada. MEDIDO 24/11: 13 sinais, 13 bloqueios.
+   if(!EnableAvoidHoursGate)
+      return(false);
 
    if(!EnableAvoidHoursGMT)
    {

@@ -90,10 +90,22 @@ double MarketVolatilityPercent(string symbol="")
 
 //==================================================
 // VOLATILIDADE SAUDAVEL (dentro da faixa)
-// default: ATR entre 0.05% e 2.0% do preco
+// A faixa vem de INPUTS (Core/Config.mqh): MinHealthyAtrPct / MaxHealthyAtrPct
+//
+// v1.2.248 (30/11/2026) - P1.3610: A BANDA MEDIA O INSTRUMENTO, NAO O MERCADO.
+// MEDIDO a 30/11/2026 entre 09:32 e 09:49, build v1.2.247, 13 graficos em M5:
+// USDCAD ATR%=0.02, GBPUSD 0.03, EURUSD 0.03, NZDUSD 0.04, XAUUSD 0.13. O piso
+// era 0.05% (calibrado para o ouro): todos os pares de FX ficavam abaixo dele e
+// todos os sinais morriam em
+//   [VALIDATION] BLOCK | VOLATILITY/REGIME | USDCAD | Regime=TREND_UP
+// com o regime PRESENTE e o ADX acima do minimo - o regime nunca foi o culpado
+// desta linha, a banda era. Os argumentos passam a ser opcionais com sentinela
+// negativa: quem chama sem valores (ValidationEngine e MarketIntelligence) usa
+// os inputs; quem chama com valores explicitos continua a mandar. ATR sem
+// leitura continua a recusar (MarketVolatilityPercent devolve -1).
 //==================================================
 
-bool IsHealthyVolatility(string symbol="", double minPct=0.05, double maxPct=2.0)
+bool IsHealthyVolatility(string symbol="", double minPct=-1.0, double maxPct=-1.0)
 {
    if(symbol=="")
       symbol=_Symbol;
@@ -102,6 +114,12 @@ bool IsHealthyVolatility(string symbol="", double minPct=0.05, double maxPct=2.0
 
    if(vol < 0.0)
       return false;
+
+   if(minPct < 0.0)
+      minPct = MinHealthyAtrPct;
+
+   if(maxPct < 0.0)
+      maxPct = MaxHealthyAtrPct;
 
    return (vol >= minPct && vol <= maxPct);
 }

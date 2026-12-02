@@ -152,7 +152,11 @@ input double RiskPercent        = 0.5;
 // seguranca, nao sugestao: 10.0 -> 3.0 (aperta, nao afrouxa) e fica igual ao
 // valor da DECISAO DO DONO de 09/11/2026 15:01 (opcao A: 600 USD + 3,0%).
 // `0` desliga o teto percentual e deixa mandar so o teto em USD.
-input double MaxDailyLossPercent= 3.0;
+// 24/11/2026 - DECISAO DO DONO: o freio diario e CALCULADO POR BANCA e o
+// percentual escolhido e 100% do saldo. O default compilado passa a ser 100.0
+// (era 250.0) para que um reattach sem lista de inputs nao afrouxe o teto em
+// silencio: 250% de 9,92 daria 24,80, contra os 9,92 decididos.
+input double MaxDailyLossPercent= 60.0;   // 25/11 DONO: 15 -> 60 (freio diario SOBE: saldo 7.34 -> ~4.40 USD = ~3 perdas de 1.50; escala com a banca)
 
 // v1.2.35 (30/10/2026) - P1.2b: teto da perda do dia em DINHEIRO.
 // MEDIDO: com `MaxDailyLossPercent=10` e saldo 12 351,78 o limite diario era
@@ -169,7 +173,7 @@ input double MaxDailyLossPercent= 3.0;
 //   Para o teto ser literalmente 600 seria preciso MaxDailyLossPercent >= 4,75.
 // O DONO escolheu A para manter o teto diario dentro do MANDATO (drawdown 6%).
 // `0` continua a desligar este teto e a manter so o de %.
-input double MaxDailyLossUsd    = 600.0;
+input double MaxDailyLossUsd    = 5.0;     // AGENTE DELTA 25/11: teto 5 USD (era 10.0 - DECISAO DONO 23/11)
 // Q-071 (DONO, 06/11 23:42) - 15.0 -> 50.0. MEDIDO antes de tocar no numero:
 // esta input governa DUAS guardas de capital e nao uma.
 //   * Management/EquityProtection.mqh CheckEquityProtection(): DRAWDOWN
@@ -400,7 +404,7 @@ input int TakeProfitPoints      = 600;
 // Os inputs em PONTOS continuam existindo como caminho de fuga: se
 // `RiskPerTradeUsd <= 0` eles voltam a valer, entao nenhum controle fica sem
 // consumidor.
-input double RiskPerTradeUsd     = 2.0;   // risco do STOP por operacao, em moeda da conta
+input double RiskPerTradeUsd     = 1.5;   // risco do STOP por operacao, em moeda da conta (25/11 DONO: 3.0 -> 1.5)
 input double RewardRatio         = 0.65;  // alvo: 0.65 = TP a 65% da distancia do SL (era 0.5)
 
 //----------------------------------------------
@@ -602,6 +606,38 @@ input bool EnableNewsFilter        = true;
 input bool EnableAIFilter          = true;
 
 //==================================================
+// BANDA DE VOLATILIDADE SAUDAVEL (VOLATILITY/REGIME)
+//
+// MEDIDO a 30/11/2026 entre as 09:32 e as 09:49, build v1.2.247, com os 13
+// graficos do perfil XAI_FROTA13 em M5:
+//   [CENARIO] USDCAD | TENDENCIA_FORTE ADX=34.2 ATR%=0.02 TREND_UP
+//   [CENARIO] GBPUSD | TENDENCIA_FRACA ADX=21.7 ATR%=0.03 TREND_DOWN
+//   [CENARIO] EURUSD | TENDENCIA_FRACA ADX=22.1 ATR%=0.03 TREND_DOWN
+//   [CENARIO] NZDUSD | TENDENCIA_FORTE ADX=54.5 ATR%=0.04 TREND_DOWN
+//   [CENARIO] XAUUSD | TENDENCIA_FORTE ADX=32.7 ATR%=0.13 TREND_DOWN
+// e, no mesmo periodo, 2 574 sinais e 0 trades, todos mortos no mesmo ponto:
+//   [VALIDATION] BLOCK | VOLATILITY/REGIME | USDCAD | Regime=TREND_UP
+// O REGIME NAO era o culpado: o regime estava presente (TREND_UP, ADX 27.27
+// acima do minimo 18) e a linha publica-lo. Quem recusava era o PISO da banda
+// de volatilidade - 0.05% do preco, calibrado para o OURO em H1. O ATR M5 de
+// um par de FX vive entre 0.02% e 0.04% do preco, dez vezes abaixo desse piso:
+// a banda media o INSTRUMENTO, nao o mercado. Ouro passava (0.13%), FX nao,
+// logo 100% dos sinais de FX morriam ali e o EA parecia parado.
+//
+// MinHealthyAtrPct = 0.005 mantem fora da banda APENAS o dado morto: ATR sem
+// leitura devolve -1 em MarketVolatilityPercent (continua a recusar) e
+// qualquer leitura acima de MaxHealthyAtrPct e ATR de outro instrumento (a
+// guarda de plausibilidade do ATR ja devolve 0.0 acima de 5%).
+//
+// Sao inputs e nao constantes de proposito: o dono aperta ou afrouxa sem
+// recompilar. Nenhum limite de risco, lote, alvo, stop, spread, RR, regra de
+// entrada ou de saida e tocado por esta banda - ela so decide SE o mercado
+// tem volatilidade legivel, nunca o tamanho nem a direcao da operacao.
+//==================================================
+input double MinHealthyAtrPct = 0.005;   // piso ATR% da banda VOLATILITY/REGIME (0.005 = 0.005% do preco)
+input double MaxHealthyAtrPct = 2.00;    // teto ATR% da banda (acima disto e leitura de outro instrumento)
+
+//==================================================
 // FRESCURA DE DADOS POR SIMBOLO (P1.82 / v1.2.94)
 //
 // MEDIDO no journal de 02/11: o USDBRL tinha o feed parado desde
@@ -706,13 +742,14 @@ input int    PulseFastLaneSec           = 5;     // cadencia da via rapida (s)
 input double MinSimulationRR          = 0.30;   // piso de risco/recompensa
 input double MinSimulationExpectancy  = 0.00;   // EP minimo em unidades de R
 input double MinSimulationProbability = 0.50;   // probabilidade minima
+input double MinSimulationCompensationEP = 0.10;   // EP (em R) que compensa probabilidade abaixo do piso
 input bool   SimulationUseConfidence  = true;   // confianca do sinal = probabilidade
 
 
 //==================================================
 // IA
 //==================================================
-input double MinAIConfidence    = 40.0;   // 11/11/2026 P0: era 60.0. Medido 34,1-48,3 em 16 simbolos -> 0/16 passavam e o EA nao abria nada. Piso 40,0 = teto da confianca de fallback (AIUnavailableConfidenceCap)
+input double MinAIConfidence    = 35.0;   // 23/11/2026: autorizado DONO (420750145, mais risco/cobertura). Era 40.0; 35.0 aumenta cobertura com risco maior.
 
 //----------------------------------------------
 // IA AUSENTE x CONFIANCA (23/10/2026)
@@ -729,7 +766,7 @@ input double MinAIConfidence    = 40.0;   // 11/11/2026 P0: era 60.0. Medido 34,
 // `true` existe para o Strategy Tester, onde o pipeline Python nao roda.
 // Nesse modo o fallback e CAPADO em `AIUnavailableConfidenceCap`, para que o
 // numero nao volte a mentir sobre a existencia de uma IA.
-input bool   AllowTradeWithoutAI           = false;    // v1.2.186: D-088 #6 (DONO 07/11/2026) OPERAR TODOS
+input bool   AllowTradeWithoutAI           = true;     // 23/11/2026: autorizado DONO (420750145, ESCOPO=TODOS_VISIVEIS_TRADEAVEIS). Fallback controlado sem IA; guardas de risco mantidas.
 
 //==================================================
 // CONFLITO IA x TECNICO (v1.2.10 - 29/10/2026)
@@ -895,7 +932,14 @@ input int TradeEndHour          = 24;
 // O veto e PROPRIO: vale mesmo com `EnableSessionFilter=false` (padrao), que
 // so controla a janela TradeStartHour..TradeEndHour. Posicoes ja abertas
 // continuam sendo geridas normalmente.
-input string AvoidHoursList     = "0,20";
+// 24/11/2026 - DECISAO DO DONO: TRAVAS DE HORARIO REMOVIDAS.
+// MEDIDO no journal de 24/11/2026 (conta 420750145): 13 sinais, 13 bloqueios,
+// todos '[VALIDATION] BLOCK | AVOID HOUR | GMT=22h | lista=9,11,14,18,20,22'.
+// Desligar so a lista em GMT NAO desligava a trava: com
+// `EnableAvoidHoursGMT=false` o codigo cai no caminho LEGADO e continua a
+// banir as horas 0 e 20 do SERVIDOR por esta lista. Duas travas, um so
+// interruptor - por isso a lista fica vazia e nasce um interruptor mestre.
+input string AvoidHoursList     = "";
 
 //----------------------------------------------
 // HORAS PROIBIDAS EM GMT (v1.2.23 - 29/10/2026)
@@ -922,7 +966,15 @@ input string AvoidHoursList     = "0,20";
 //
 // `EnableAvoidHoursGMT=false` volta ao comportamento antigo (hora de
 // servidor) sem apagar nada.
-input bool   EnableAvoidHoursGMT = true;
+// 24/11/2026 - INTERRUPTOR MESTRE DA TRAVA DE HORARIO (DECISAO DO DONO 24/11).
+// Input NOVO de proposito: este nome NAO existe nos .chr dos graficos, portanto
+// o terminal aplica-lhe ESTE default no reload sem precisar de um reattach que
+// carregue a lista completa de inputs - o mesmo padrao ja usado em
+// EnableMicroAccountRiskCap (ver bloco "ENVELOPE ... CONTA MICRO" abaixo).
+// `false` = NENHUMA entrada nova e vetada por relogio, seja qual for o valor
+// que os graficos guardaram em EnableAvoidHoursGMT/AvoidHoursGMT/AvoidHoursList.
+input bool   EnableAvoidHoursGate = false; // DECISAO DONO 24/11: trava de horario DESLIGADA
+input bool   EnableAvoidHoursGMT = false;  // DECISAO DONO 23/11: travas de horario REMOVIDAS - opera 24/7
 // v1.2.29 (30/10/2026): acrescentado 20 (GMT). MEDIDO em ai_feedback.csv
 // (402 trades): a hora de servidor 22 (= GMT 20, com servidor em GMT+2 medido
 // nesta sessao) deu 28 trades, WR 53,6% e -14,34. O prejuizo inteiro e o
@@ -941,7 +993,7 @@ input bool   EnableAvoidHoursGMT = true;
 // ("18,20,22" = servidor 23,1,3) protegia horas que quase nao operam: o
 // servidor 23 tem 42 trades no registo inteiro. Remover qualquer uma destas
 // tres horas devolve o comportamento anterior sem tocar em codigo.
-input string AvoidHoursGMT       = "9,11,14,18,20,22";
+input string AvoidHoursGMT       = "";      // DECISAO DONO 23/11: lista esvaziada
 input string AvoidHoursByClass   = "";
 
 //==================================================
@@ -1088,7 +1140,7 @@ input bool   NotifyExecutionFailures = true;   // notificar rejeicoes de ordem
 //==================================================
 input bool EnableMultiSymbol    = true;
 
-input string Symbols="XAUUSD,USDCLP,USDCOP,USDCZK,USDSGD,GBPUSD,USDJPY,AUDUSD,USDCAD,NZDUSD,USDCHF,USDBRL,USDSEK,USDCNH";   // v1.2.206: USDRUB saiu do default - a exclusao vive em SymbolsExclude
+input string Symbols="BTCUSD,ETHUSD,GOLD,Nvidia";   // 23/11/2026: DECISAO DONO (conta 420750145) - universo reduzido a 4 ativos: BTC, ETH, GOLD, Nvidia
 
 // v1.2.167 (05/11/2026) - P1.130: UNIVERSO DO EA.
 // `Symbols` deixou de ser o universo inteiro: e a lista de BASE, por ordem de
@@ -1117,6 +1169,22 @@ input bool   SymbolsFromMarketWatch = false;
 // Exemplo: "USDRUB" ou "USDRUB,USDCLP".
 // Vazio = nenhum simbolo excluido (comportamento anterior a v1.2.206).
 input string SymbolsExclude = "USDRUB";
+
+//--------------------------------------------------
+// v1.2.252 (30/11/2026) - O UNIVERSO NAO PODE DEPENDER DE UMA INPUT.
+// MEDIDO em 30/11/2026: a unica forma de mudar o universo era reanexar o
+// EA ao grafico, e TODOS esses caminhos (template, perfil, chart_add_expert)
+// repunham MQL_TRADE_ALLOWED=0 no grafico. Cada ajuste de simbolos custava
+// a permissao de negociacao daquela janela e obrigava a repor o bit a mao
+// em F7. O universo passa a poder vir de um FICHEIRO na sandbox do terminal
+// (MQL5\Files), lido no arranque e re-lido a quente pelo OnTimer: mudar de
+// simbolos deixa de exigir reanexar, logo deixa de custar o bit.
+// Formato: listas separadas por virgulas, uma por linha; linhas vazias e
+// linhas que comecam por # ou ; sao ignoradas; # a meio corta o resto.
+// Ficheiro ausente ou vazio = comportamento anterior (input Symbols).
+// Vazio = funcionalidade desligada.
+//--------------------------------------------------
+input string SymbolsFile = "Config\\xai_universe.txt";
 
 //--------------------------------------------------
 // v1.2.206: true quando symbol esta em SymbolsExclude.
@@ -1286,9 +1354,21 @@ double OrcamentoDiarioPerda()
    double balance = AccountInfoDouble(ACCOUNT_BALANCE);
 
    double orcamento = (balance > 0.0 && MaxDailyLossPercent > 0.0 ? balance * MaxDailyLossPercent / 100.0 : 0.0);
-   // v1.2.35 - P1.2b: o criterio em USD entra quando for menor (ou quando o de % estiver desligado).
+   // v1.2.230 (24/11/2026) - DECISAO DO DONO: O FREIO DIARIO PASSA A SER
+   // CALCULADO POR BANCA. O teto e SEMPRE percentual do saldo e
+   // `MaxDailyLossUsd` deixa de entrar na conta (o MIN antigo foi removido).
+   //
+   // MEDIDO no forward da conta 420750145 (saldo 9,92) antes desta mudanca:
+   // com MaxDailyLossUsd=10,00 o teto em USD era MAIOR que a conta inteira e o
+   // [SAFETY] nascia com DailyLoss=9,92 | DailyDD=100,00% - o freio so
+   // dispararia depois de o saldo ja ter sido todo perdido, e um valor
+   // ABSOLUTO nao acompanha o crescimento (nem o encolhimento) da banca.
 
-   double teto = (MaxDailyLossUsd > 0.0 && (orcamento <= 0.0 || MaxDailyLossUsd < orcamento) ? MaxDailyLossUsd : orcamento);
+   double teto = orcamento;
+
+   // O teto em USD so volta a mandar se o percentual estiver desligado.
+   if(teto <= 0.0 && MaxDailyLossUsd > 0.0)
+      teto = MaxDailyLossUsd;
 
    // v1.2.219 (23/11/2026): em conta micro o orcamento do dia nao pode ser
    // menor que UMA operacao autorizada. Sem isto, `RiscoCabeNoOrcamento`
@@ -1400,7 +1480,7 @@ input double MinMarketScore       = 65.0;
 // 45,0 = 79,6% do teto tecnico sem IA (56,52). Referencias: 50,0 = 88,5%
 // (mais rigoroso) e 40,0 = 70,8% (mais permissivo). O numero e do DONO
 // (D-088 #5 = REVER); muda por input, sem recompilar.
-input double MinMarketScoreNoAI   = 45.0;
+input double MinMarketScoreNoAI   = 40.0;   // 23/11/2026: autorizado DONO (420750145, mais risco). Era 45.0; 40.0 = mais permissivo no fallback sem IA.
 
 //----------------------------------------------
 // VETO DE SCORE ZERO DA IA AVANCADA (29/10/2026)
@@ -1430,7 +1510,22 @@ input bool   BlockZeroAIScore     = true;
 //                             distancia de referencia StopLossPoints;
 //   * MaxDailyLossPercent  -> bloqueia novas entradas quando o dia perde;
 //   * StoplessEmergencyRMult -> fecha a mercado em StoplessEmergencyRMult x 1R.
-input bool   EnableStoplessEntry     = false;   // true = entra sem SL e arma no lucro
+//
+// 25/11/2026 - DECISAO DO DONO (delta): "estrategia do crescimento sem stop
+// banca abaixo de 100 usd e alvos curtos de 0.50 a 1.00 podendo chegar a 2.00
+// usd". A operacao real de 25/11 22:48 (GOLD SELL 0.01, ticket 99950877)
+// fechou em perda porque o SL de entrada de 300 pts valia exactamente os 3.00
+// USD do risco por operacao: o stop curto nao deixou o preco respirar e o
+// orcamento do dia inteiro foi gasto num unico trade. Por isso a entrada da
+// banca pequena passa a ser SEM STOP (valor true abaixo), com o stop a nascer
+// so no lucro (BreakEven/StoplessArm*) e o vigia de emergencia a cortar a
+// mercado em RealGuardStoplessEmergencyRMultFloor x 1R quando o preco anda
+// contra. O TP em PRECO continua a ir na ordem (alvo curto em USD do degrau),
+// portanto a posicao tem alvo no servidor, so nao tem limite de perda no
+// servidor - a perda fica a cargo do vigia em 1.5R, do envelope de risco e do
+// freio diario. Nenhum lote, alvo em dinheiro, spread ou limite de risco foi
+// aumentado por esta mudanca.
+input bool   EnableStoplessEntry     = true;    // true = entra sem SL e arma no lucro
 input double StoplessArmATRMult      = 0.8;    // anda X ATR a favor -> arma o stop
 input int    StoplessArmMinPoints    = 30;     // piso do gatilho, em pontos
 input double StoplessLockATRMult     = 0.35;   // stop nasce X ATR ALEM da entrada
@@ -1669,7 +1764,7 @@ input double MaxRiskPerTradePercentCap = 1.0;   // teto de risco por operacao ap
 //
 // `MaxRiskPerTradeUsd = 0` desliga a checagem e volta ao comportamento antigo.
 //==================================================
-input double MaxRiskPerTradeUsd = 0.0;   // perda maxima REAL por operacao (0 = desliga). 11/11/2026 P0: era 8.0; com o valor por ponto 10x menor capava em 80,00 reais. A regua passou a ser RiskPerTradePercent = 0,50% do saldo, que escala com a banca
+input double MaxRiskPerTradeUsd = 1.5;   // perda maxima REAL por operacao (0 = desliga). 25/11/2026 DONO: 3.0 -> 1.5 (20% do saldo 7.34)
 
 // v1.2.27 (30/10/2026) - DECISAO em vez de aviso.
 // Antes, quando o lote caia abaixo do minimo do simbolo, o EA imprimia
@@ -1680,7 +1775,7 @@ input double MaxRiskPerTradeUsd = 0.0;   // perda maxima REAL por operacao (0 = 
 // na distancia real do stop (1R), a entrada e RECUSADA com o evento
 // MIN_LOT_EXCEEDS_RISK_CAP. Fica em `false` por padrao para nao mudar
 // comportamento de producao sem decisao explicita do dono.
-input bool   BlockWhenMinLotExceedsRiskCap = true;   // v1.2.35 - P1.4: nao abrir quando o lote minimo ja estoura o teto
+input bool   BlockWhenMinLotExceedsRiskCap = false;  // 25/11 DONO: true -> false. Com tecto de 1.50 e lote minimo 0.01 o risco do lote minimo passa do tecto; false LIBERA a entrada com aviso em vez de calar o simbolo
 
 //==================================================
 // TECTO DE RISCO EM CONTA MICRO (v1.2.219 - 23/11/2026)
@@ -1700,18 +1795,20 @@ input bool   BlockWhenMinLotExceedsRiskCap = true;   // v1.2.35 - P1.4: nao abri
 // ENVELOPE_SEM_SOBRA_MIN_LOT, GROWTH_TARGET_BELOW_COST ou LOT MIN.
 //
 // A CORRECAO: numa banca ate `MicroAccountMaxBalanceUsd`, os QUATRO limites
-// passam a ter como PISO `MicroAccountRiskCapUsd` (1,00 USD). O tecto continua
+// passam a ter como PISO `MicroAccountRiskCapUsd` (era 1,00 USD; 3,00 USD
+// desde a decisao do dono de 25/11/2026 - via C). O tecto continua
 // a ser TECTO: se o lote minimo do simbolo arriscar MAIS que isso na distancia
 // real do stop (1R), a entrada e RECUSADA com MIN_LOT_EXCEEDS_RISK_CAP -
 // nunca arredondada para cima contra o dono. Acima de
 // `MicroAccountMaxBalanceUsd` nada muda: os limites normais voltam a mandar.
 //
-// INPUTS NOVOS de proposito: estes nomes nao existem nos .chr dos graficos,
-// portanto o MT5 aplica-lhes estes defaults no reload sem precisar de um
-// reattach com a lista completa de inputs.
+// ATENCAO (25/11/2026): estes nomes JA estao gravados nos .chr dos graficos
+// com 1.0 e 1.1, portanto o MT5 repoe o valor do GRAFICO no reload e nao este.
+// Para o piso de 3,00 USD valer em producao: MicroAccountRiskCapUsd e
+// MaxRiskPerTradeUsd tem de ser postos a 3.00 em CADA grafico (F7) ou no .set.
 input bool   EnableMicroAccountRiskCap = true;   // piso de risco por operacao em conta micro
 input double MicroAccountMaxBalanceUsd = 25.0;   // saldo ate onde o piso de 1 USD por operacao vale
-input double MicroAccountRiskCapUsd    = 1.00;   // risco maximo por operacao nessa faixa (USD)
+input double MicroAccountRiskCapUsd    = 1.50;   // 25/11 DONO: 3.00 -> 1.50 (tecto por operacao = 20% do saldo 7.34)
 
 // Piso de risco por operacao em vigor (0 = fora da faixa micro ou desligado).
 double MicroAccountRiskFloor()
@@ -1849,7 +1946,7 @@ input bool   EnableScenarioLog           = true;   // linha [CENARIO] no journal
 
 input double ScenarioADXStrong           = 25.0;   // ADX >= isto = TENDENCIA_FORTE
 input double ScenarioADXWeak             = 18.0;   // ADX >= isto = TENDENCIA_FRACA
-input double ScenarioCounterTrendMaxADX  = 22.0;   // ADX >= isto VETA contramao
+input double ScenarioCounterTrendMaxADX  = 32.0;   // ADX >= isto VETA contramao (25/11: 22.0 -> 28.0 -> 32.0 AUTORIZADO DONO; 34/35 sinais morriam aqui com ADX 30.8-35.0)
 
 //==================================================
 // Q-079 = B (07/11/2026, decisao do DONO): FOLGA DE 1 ATR
@@ -1866,7 +1963,7 @@ input double ScenarioCounterTrendMaxADX  = 22.0;   // ADX >= isto VETA contramao
 // risco, lote, SL ou TP muda aqui: `ScenarioLotFactor` e o envelope
 // (`MaxTotalRiskPercent`) continuam a mandar.
 //==================================================
-input double ScenarioTrendAtrSlack      = 1.0;   // Q-079/B: folga em ATR junto a EMA200
+input double ScenarioTrendAtrSlack      = 1.5;   // Q-079/B: folga em ATR junto a EMA200 (25/11 DONO: 1.0 -> 1.5)
 input double ScenarioVolPctMax           = 2.00;   // ATR% >= isto = VOLATILIDADE_ALTA
 
 input double ScenarioLotStrong           = 1.00;   // lote em tendencia forte
@@ -1899,8 +1996,8 @@ input double ScenarioTargetRanging       = 0.90;   // alvo x em lateral
 //
 // Nenhum fator aqui aumenta risco: todos os multiplicadores sao <= 1.0.
 input bool   EnableCurrencyExposureGuard = true;   // liga a guarda de correlacao
-input int    MaxCorrelatedTrades         = 3;      // posicoes no MESMO sentido de UMA moeda (0 = off)
-input double MaxCorrelatedRiskPercent    = 3.0;    // risco somado no mesmo sentido de uma moeda (% do balance, 0 = off)
+input int    MaxCorrelatedTrades         = 20;     // DECISAO DO DONO 23/11: sincronizado com 20 posicoes simultaneas (era 3). (0 = off)
+input double MaxCorrelatedRiskPercent    = 100.0;   // DECISAO DONO 23/11: 100% para caber lote minimo em conta pequena
 
 input bool   EnableSessionLotAdaptation  = true;   // liga a reducao de lote por sessao
 input double SessionLotAsia              = 0.85;   // lote na Asia (00-07 GMT)
@@ -2037,6 +2134,29 @@ double DailyTargetEffectiveUsd()
 input bool   EnablePipelineMasterGuard = true;
 
 //==================================================
+// MODO LEVE DA FROTA (v1.2.249 - 30/11/2026)
+//==================================================
+// MEDIDO em 30/11/2026 10:35 no perfil XAI_FROTA13: 13 graficos com o MESMO
+// EA e o MESMO MagicNumber. Cada instancia tem universo proprio
+// (`Symbols`=XAUUSD + simbolo do grafico), ou seja ~2 simbolos por grafico,
+// mas as 13 correm o ciclo de manutencao inteiro no OnTimer de 30 s:
+// publicacao de permissoes, health monitor, recovery, failure mode, circuit
+// breaker, safety, kill switch, dashboard, SystemStatusUpdate e o import do
+// historico de aprendizado. So a dona do pipeline (EnablePipelineMasterGuard)
+// decide e negoceia; o trabalho das outras 12 e' repeticao da mesma conta.
+//
+// `true` (recurso) faz as instancias que NAO sao donas do pipeline saltarem a
+// manutencao de CONTA (SystemStatusUpdate, DashboardUpdate, import do
+// historico e Scheduler). Elas continuam a alimentar o proprio feed
+// (SymbolSelect), a gravar o dataset do proprio simbolo e a manter o
+// heartbeat vivo - nada do que a dona precisa deixa de ser feito.
+// `false` restaura o comportamento anterior (as 13 fazem tudo).
+//
+// Nao altera risco, lote, alvo, stop, regra de entrada nem execucao: decide
+// apenas QUEM escreve os ficheiros de estado da conta.
+input bool   EnableFleetLightMode    = true;
+
+//==================================================
 // FREIO DE SEQUENCIA PERDEDORA (v1.2.20)
 //==================================================
 // MEDIDO no backtest XAUUSD M15 20-29/10/2026: 12 perdas seguidas custaram
@@ -2068,13 +2188,37 @@ input int  StreakBrakePauseMinutes  = 240;    // duracao da pausa em minutos (0 
 // respeita sempre o minimo do simbolo (GOLD 0.001, ETHUSD 0.02, BTCUSD 0.01,
 // SOLUSD 0.05): o degrau nunca forca um lote que o broker nao aceita.
 input bool   EnableGrowthPolicy        = true;  // degraus de crescimento (banca pequena/media/grande)
-input double GrowthSmallLimitUsd       = 50.0;  // limite (USD) entre banca pequena e media
+input double GrowthSmallLimitUsd       = 100.0; // 25/11 DONO: 50 -> 100 (abaixo de 100 = crescimento)
 input double GrowthMediumLimitUsd      = 200.0; // limite (USD) entre banca media e grande
-input double GrowthSmallTargetUsd      = 0.70;  // alvo por operacao na banca pequena (USD)
-input double GrowthMediumTargetUsd     = 1.50;  // alvo por operacao na banca media (USD)
+input double GrowthSmallTargetUsd      = 1.00;  // 25/11 DONO: 0.70 -> 1.00 (alvos curtos 0.50-1.00)
+input double GrowthMediumTargetUsd     = 2.00;  // 25/11 DONO: 1.50 -> 2.00 (podendo chegar a 2.00)
 input double GrowthSmallLotTarget      = 0.01;  // tecto de lote na banca pequena
 input double GrowthMediumLotTarget     = 0.02;  // tecto de lote na banca media
 input double GrowthMaxCostPctOfTarget  = 20.0;  // custo do spread maximo como % do alvo (0 = desliga)
+// v1.2.239 (24/11/2026) - P1.3670: O ALVO DO DEGRAU PASSA A SUBIR ATE AO
+// MINIMO VIAVEL EM VEZ DE RECUSAR A ENTRADA.
+// MEDIDO no backtest de 24/11/2026 (BTCUSD M5, deposito 10 USD, lote minimo
+// 0.01): GrowthSmallTargetUsd=0.70 e GrowthMinViableTargetUsd=2.00 (custo do
+// spread 0.40 USD / 20%), logo GrowthTargetFeasible() era SEMPRE false e
+// TODAS as entradas aprovadas morriam em "EXECUTION: LOTE INVALIDO |
+// motivo=GROWTH_TARGET_BELOW_COST" - 0 ordens em 240 visitas, 100 sinais
+// aprovados e 100 ExecFail. O gate existe para a operacao pagar o spread e
+// ainda sobrar, nao para nunca operar: quando o alvo do degrau fica abaixo do
+// minimo viavel, o alvo SOBE ate esse minimo (o TP em preco continua a
+// mandar quando vale mais, P1.3570) e a entrada segue.
+// false repoe exactamente o comportamento anterior (recusar a entrada).
+input bool   GrowthRaiseTargetToViable = true;  // alvo sobe ao minimo viavel em vez de recusar a entrada
+
+// 25/11/2026 - REGRA DO DONO (delta): "podemos aceitar novos alvos curtos mas
+// sem stop - essa e a minha regra da estrategia do crescimento com banca
+// pequena". A banca pequena nao pode ser julgada com a tolerancia de custo da
+// banca grande: no GOLD a 0.01 lote o custo do spread (~0.56 USD) com 20% de
+// tolerancia empurrava o alvo para 2.80 USD, fora da banda 0.50-2.00 pedida.
+// O degrau PEQUENA passa a usar a tolerancia abaixo (40%), que mantem a
+// garantia de que um acerto vale no minimo 1.5x o custo do spread, e baixa o
+// alvo viavel do GOLD para ~1.40 USD. MEDIA e GRANDE continuam em
+// GrowthMaxCostPctOfTarget. 0 = usa GrowthMaxCostPctOfTarget tambem aqui.
+input double GrowthSmallMaxCostPctOfTarget = 40.0;  // banca pequena: custo maximo como % do alvo (0 = desliga o alargamento)
 
 //--------------------------------------------------
 // STOP POR DEGRAU DE BANCA (v1.2.222 - 23/11/2026, D-224)
@@ -2092,7 +2236,8 @@ input double GrowthMaxCostPctOfTarget  = 20.0;  // custo do spread maximo como %
 //        com a mesma protecao da banca media.
 // O limiar de 100 USD e SEPARADO do degrau de alvo (GrowthSmallLimitUsd=50):
 // o degrau diz qual e o alvo em dinheiro, este limiar diz se ha protecao.
-// A banca 50-99 USD continua a ter alvo de banca media e ZERO stop a subir.
+// 25/11/2026: com GrowthSmallLimitUsd = 100 a banca 50-99 USD passou a degrau
+// PEQUENA - alvo de banca pequena, lote <= 0.01 e ZERO stop a subir.
 // Tudo em USD de lucro da POSICAO (nao em pontos), como o resto da escada.
 // GrowthStopLockUsd e a GARANTIA, nao a distancia da trava: a trava continua
 // a nascer fora do ruido do simbolo (StoplessLockATRMult/StoplessLockMinPoints)

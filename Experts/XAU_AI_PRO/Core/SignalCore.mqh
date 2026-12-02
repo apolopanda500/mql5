@@ -58,6 +58,13 @@ bool SignalCacheFind(string symbol, int &idx)
    return false;
 }
 
+// v1.2.230 (24/11/2026) - P1.3661: este cache pede ao terminal o MESMO iRSI
+// que Indicators/RSI.mqh (mesmo simbolo, periodo e RSIPeriod), logo recebe o
+// MESMO numero. Devolver esse numero ao terminal quando a leitura fica
+// suspeita apagava a chave da cache RSI, que passava a recusar o proprio
+// handle no ciclo seguinte. As tres libertacoes abaixo passam a
+// XAI_HandleReleaseIfUnowned, o mesmo criterio da v1.2.220/221: quem nao e o
+// unico dono nao devolve o numero. Nada muda no que se le nem no que se decide.
 void SignalCacheDrop(string symbol)
 {
    int idx;
@@ -66,13 +73,13 @@ void SignalCacheDrop(string symbol)
       return;
 
    if(g_sigCacheFast[idx] != INVALID_HANDLE)
-      IndicatorRelease(g_sigCacheFast[idx]);
+      XAI_HandleReleaseIfUnowned(g_sigCacheFast[idx]);
 
    if(g_sigCacheSlow[idx] != INVALID_HANDLE)
-      IndicatorRelease(g_sigCacheSlow[idx]);
+      XAI_HandleReleaseIfUnowned(g_sigCacheSlow[idx]);
 
    if(g_sigCacheRsi[idx] != INVALID_HANDLE)
-      IndicatorRelease(g_sigCacheRsi[idx]);
+      XAI_HandleReleaseIfUnowned(g_sigCacheRsi[idx]);
 
    for(int j = idx; j < g_sigCacheCount - 1; j++)
      {
@@ -111,11 +118,19 @@ bool SignalEnsureHandles(string symbol)
    int hSlow = iMA(symbol, PERIOD_CURRENT, SlowEMA, 0, MODE_EMA, PRICE_CLOSE);
    int hRsi  = iRSI(symbol, PERIOD_CURRENT, RSIPeriod, PRICE_CLOSE);
 
+// REFINE 23/11 (auditoria): estes handles eram criados mas NUNCA registados
+// no HandleRegistry. Com 22 instancias a partilhar o espaco de numeros, outra
+// instancia libertava o numero -> CopyBuffer 4807 -> 95 SEM LEITURA/dia.
+// Chave com ChartID() incluido garante que so esta instancia mexe neles.
+   XAI_HandleRegister(hFast, XAI_HandleKey("EMA_FAST", symbol, PERIOD_CURRENT, FastEMA));
+   XAI_HandleRegister(hSlow, XAI_HandleKey("EMA_SLOW", symbol, PERIOD_CURRENT, SlowEMA));
+   XAI_HandleRegister(hRsi,  XAI_HandleKey("RSI_SIGNAL", symbol, PERIOD_CURRENT, RSIPeriod));
+
    if(hFast == INVALID_HANDLE || hSlow == INVALID_HANDLE || hRsi == INVALID_HANDLE)
      {
-      if(hFast != INVALID_HANDLE) IndicatorRelease(hFast);
-      if(hSlow != INVALID_HANDLE) IndicatorRelease(hSlow);
-      if(hRsi  != INVALID_HANDLE) IndicatorRelease(hRsi);
+      if(hFast != INVALID_HANDLE) XAI_HandleReleaseIfUnowned(hFast);
+      if(hSlow != INVALID_HANDLE) XAI_HandleReleaseIfUnowned(hSlow);
+      if(hRsi  != INVALID_HANDLE) XAI_HandleReleaseIfUnowned(hRsi);
       return false;
      }
 
@@ -153,16 +168,224 @@ void ReleaseSignalHandles()
    for(int i = 0; i < g_sigCacheCount; i++)
      {
       if(g_sigCacheFast[i] != INVALID_HANDLE)
-         IndicatorRelease(g_sigCacheFast[i]);
+         XAI_HandleRelease(g_sigCacheFast[i]);
 
       if(g_sigCacheSlow[i] != INVALID_HANDLE)
-         IndicatorRelease(g_sigCacheSlow[i]);
+         XAI_HandleRelease(g_sigCacheSlow[i]);
 
       if(g_sigCacheRsi[i] != INVALID_HANDLE)
-         IndicatorRelease(g_sigCacheRsi[i]);
+         XAI_HandleRelease(g_sigCacheRsi[i]);
      }
 
    g_sigCacheCount = 0;
+}
+
+//==================================================
+// v1.2.195 - P1.3592 (10/11/2026): A EMA RECALCULADA A PARTIR DOS FECHOS
+//
+// MEDIDO em 10/11/2026 as 14:37, com os dados do proprio terminal, antes de
+// escrever uma linha:
+//   USDBRL M5  fechos de 5.6267 a 5.6460    (bid 5.63)     e o iMA devolvia
+//              1506.32 / 3106.85
+//   USDCOP H1  fechos de 3299.87 a 3325.15  (bid 3324.32)  e o iMA devolvia
+//              54641.689 / 58284.593
+// As SERIES DE PRECO estavam sas; eram os handles do iMA que devolviam lixo.
+// A guarda de plausibilidade da v1.2.192 descartava a cache e relia com
+// handles NOVOS - que devolviam o mesmo lixo - e o simbolo ficava MUDO PARA
+// SEMPRE: negava entrada por um defeito de LEITURA e nao por falta de setup,
+// repetindo 1 linha a cada 10 min sem saida nenhuma. Foi o que aconteceu a
+// estes dois pares durante toda a tarde de 10/11 (2 de 15 simbolos mortos).
+//
+// Terceira via: se os FECHOS fechados forem plausiveis contra o bid do
+// proprio simbolo, a EMA e recalculada LOCALMENTE a partir deles - mesma
+// janela, mesma PRICE_CLOSE, mesmo alisamento da MT5 - e o simbolo volta a
+// ser legivel. Se os fechos tambem estiverem fora de escala, nao se inventa
+// valor nenhum: continua SEM LEITURA, como antes.
+//
+// Devolve em vBar1 a vela FECHADA (indice 1, a que a regra usa) e em vBar2 a
+// vela anterior, para o [SIGNAL] NEUTRO continuar a publicar os mesmos dois
+// numeros.
+//==================================================
+bool SignalEmaFromCloses(const string symbol, const ENUM_TIMEFRAMES periodo,
+                         const int janela, const double bidRef,
+                         double &vBar1, double &vBar2)
+{
+   vBar1 = 0.0;
+   vBar2 = 0.0;
+
+   // v1.2.197 - P1.3595 (10/11/2026): PERIOD_CURRENT NAO e um periodo invalido.
+   //
+   // MEDIDO em 10/11/2026, depois do deploy da v1.2.195: a linha
+   // "[SIGNAL] EMA RECALCULADA" NUNCA saiu e USDBRL e USDCOP continuaram
+   // mudos - "[SIGNAL] SEM LEITURA | USDBRL | ... series de EMA implausiveis
+   // e fechos tambem fora de escala | EMAfast=1390.92508 | EMAslow=3045.43735
+   // | bid=5.62300" as 13:13:48, 23:23:49 e 33:33:49, sempre com os MESMOS
+   // numeros. A causa nao estava nos fechos: a sonda Scripts/XAI_SeriesProbe
+   // (contexto novo, 15:43:19) leu USDBRL M5 fechos 5.6237->5.6182 com bid
+   // 5.61820 e USDCOP H1 fechos 3303.15->3312.72 com bid 3312.72, e o iMA(9)
+   // devolveu 5.6149 e 3331.20 - series e handles de preco SÃOS. A causa
+   // estava na primeira linha desta funcao: os dois unicos chamadores
+   // (SignalCore.mqh:535 e :536) passam PERIOD_CURRENT, que vale 0, e o
+   // guarda (int)periodo < 2 recusava-o, portanto a terceira via devolvia
+   // false SEMPRE - codigo morto que nenhum compilador acusa. PERIOD_CURRENT
+   // e um periodo VALIDO e significa "o periodo do grafico" (PERIOD_CURRENT
+   // = 0, PERIOD_M1 = 1, PERIOD_M2 = 2...), por isso passa a ser RESOLVIDO
+   // para Period() antes do guarda, e e esse o periodo copiado.
+   //
+   // As tres causas de recusa passam a ser publicadas (1x/10 min por conta e
+   // simbolo) para a proxima falha ser MEDIDA e nao adivinhada, que e o que
+   // faltou aqui: a v1.2.195 recusava em silencio e o silencio parecia "sem
+   // fechos plausiveis".
+   ENUM_TIMEFRAMES tfFechos = periodo;
+
+   if(tfFechos == PERIOD_CURRENT)
+      tfFechos = (ENUM_TIMEFRAMES)Period();
+
+   if((int)tfFechos < 2 || janela < 2 || bidRef <= 0.0)
+     {
+      if(AccountLogGatePodeImprimir("sigemaclos_args_" + symbol, 600))
+         Print("[SIGNAL] EMA FECHOS RECUSADA | ", symbol, " | quem mediu=", _Symbol,
+               " | argumento invalido | periodo=", (int)tfFechos,
+               " | janela=", janela, " | bid=", DoubleToString(bidRef, _Digits));
+
+      return(false);
+     }
+
+   // EMA200 precisa de aquecimento: 4x a janela, com teto no custo.
+   int precisos = janela * 4 + 10;
+
+   if(precisos > 1200)
+      precisos = 1200;
+
+   double fechos[];
+
+   ArraySetAsSeries(fechos, false);
+
+   int copiadas = CopyClose(symbol, tfFechos, 0, precisos, fechos);
+
+   if(copiadas < janela + 3 || copiadas > ArraySize(fechos))
+     {
+      if(AccountLogGatePodeImprimir("sigemaclos_curto_" + symbol, 600))
+         Print("[SIGNAL] EMA FECHOS RECUSADA | ", symbol, " | quem mediu=", _Symbol,
+               " | fechos insuficientes | copiadas=", copiadas,
+               " | precisos=", precisos, " | janela=", janela,
+               " | periodo=", (int)tfFechos, " | erro=", GetLastError());
+
+      return(false);
+     }
+
+   // v1.2.197 - P1.3596 (10/11/2026): BARRAS CORROMPIDAS NA SERIE DO TERMINAL.
+   //
+   // MEDIDO em 10/11/2026 as 15:51:20 com a sonda Scripts/XAI_EmaProbe.mq5, na
+   // instancia USDSGD - o mesmo caso "quem mediu != simbolo" do EA:
+   //   USDBRL | 7 barras de 810 FORA da banda | indices 733..739 |
+   //           valores 89657.89780 .. 89658.77740 | bid 5.62110
+   //   USDCOP | 7 barras de 810 FORA da banda | indices 758..764 |
+   //           valores 2.27000, 1.39000, 8965790.44000, 0.61000, 0.13000 |
+   //           bid 3312.72000
+   // As 803 barras restantes estao certas e a semente da EMA200 e SANA
+   // (USDBRL 5.17614, USDCOP 3675.14030); o valor final saia 3045.43740 e
+   // 58284.59990 porque UMA barra corrompida envenena todo o alisamento que
+   // vem depois dela. Removidas as 7, a MESMA EMA200 da 5.32403 (desvio 5.28%)
+   // e 3221.86273 (desvio 2.74%), que passam a banda de 25%. Logo o defeito
+   // nao era a formula, nem o periodo, nem a cache de handles: era a SERIE do
+   // proprio simbolo a trazer barras de outra escala, e o calculo a usa-las.
+   // Passa a DESCARTAR as barras fora da banda de 25% contra o bid do proprio
+   // simbolo (o mesmo criterio da guarda final) e a calcular sobre as que
+   // ficam, em ordem cronologica. Nada e inventado: se sobrarem menos de
+   // 'janela + 3' barras sas, o simbolo continua SEM LEITURA e a recusa diz
+   // quantas sobraram. As barras descartadas passam a ser publicadas.
+   double lo = bidRef * 0.75;
+   double hi = bidRef * 1.25;
+   int sanas = 0;
+   int descartadas = 0;
+   int primeiroMau = -1;
+   int ultimoMau = -1;
+   string exemplos = "";
+
+   for(int c = 0; c < copiadas; c++)
+     {
+      if(fechos[c] < lo || fechos[c] > hi)
+        {
+         descartadas++;
+
+         if(primeiroMau < 0)
+            primeiroMau = c;
+
+         ultimoMau = c;
+
+         if(descartadas <= 4)
+            exemplos += "[" + IntegerToString(c) + "]=" + DoubleToString(fechos[c], _Digits) + " ";
+
+         continue;
+        }
+
+      fechos[sanas] = fechos[c];
+      sanas++;
+     }
+
+   if(sanas < janela + 3)
+     {
+      if(AccountLogGatePodeImprimir("sigemaclos_sanas_" + symbol, 600))
+         Print("[SIGNAL] EMA FECHOS RECUSADA | ", symbol, " | quem mediu=", _Symbol,
+               " | barras sanas insuficientes | sanas=", sanas,
+               " | descartadas=", descartadas, " | copiadas=", copiadas,
+               " | janela=", janela, " | bid=", DoubleToString(bidRef, _Digits),
+               " | periodo=", (int)tfFechos);
+
+      return(false);
+     }
+
+   if(descartadas > 0 && AccountLogGatePodeImprimir("sigemaclos_saneou_" + symbol, 600))
+      Print("[SIGNAL] EMA FECHOS SANEADOS | ", symbol, " | quem mediu=", _Symbol,
+            " | descartadas=", descartadas, " de ", copiadas,
+            " | primeiro=", primeiroMau, " | ultimo=", ultimoMau,
+            " | exemplo=", exemplos, " | bid=", DoubleToString(bidRef, _Digits),
+            " | periodo=", (int)tfFechos);
+
+   // Semente = media simples das primeiras 'janela' velas (mesmo criterio da
+   // MT5), alisamento classico k = 2/(n+1) a partir dai.
+   double soma = 0.0;
+
+   // (o teste de "fecho nao positivo" saiu daqui: qualquer valor <= 0.0 e menor
+   //  que 'lo' e ja foi descartado no saneamento acima, logo nao sobra nenhum
+   //  para testar. A recusa passou a ser "barras sanas insuficientes".)
+   for(int c = 0; c < janela; c++)
+      soma += fechos[c];
+
+   double k    = 2.0 / (janela + 1.0);
+   double ema0 = soma / janela;   // barra 0 - a FORMAR
+   double ema1 = ema0;            // barra 1 - FECHADA (a que a regra usa)
+   double ema2 = ema0;            // barra 2
+
+   // Alisamento sobre as barras SAS: o limite passa a ser 'sanas' e nao
+   // 'copiadas', porque o array foi compactado no saneamento acima.
+   for(int c = janela; c < sanas; c++)
+     {
+      ema2 = ema1;
+      ema1 = ema0;
+      ema0 = fechos[c] * k + ema0 * (1.0 - k);
+     }
+
+   // A mesma banda de 25% da guarda: uma EMA de preco tem de estar perto do
+   // bid do proprio simbolo. Se nem os fechos passarem, nao ha leitura.
+   if(ema1 <= 0.0 || ema2 <= 0.0 || (MathAbs(ema1 - bidRef) / bidRef) > 0.25)
+     {
+      if(AccountLogGatePodeImprimir("sigemaclos_banda_" + symbol, 600))
+         Print("[SIGNAL] EMA FECHOS RECUSADA | ", symbol, " | quem mediu=", _Symbol,
+               " | fora da banda de 25% | ema1=", DoubleToString(ema1, _Digits),
+               " | ema2=", DoubleToString(ema2, _Digits),
+               " | bid=", DoubleToString(bidRef, _Digits),
+               " | janela=", janela, " | copiadas=", copiadas,
+               " | periodo=", (int)tfFechos);
+
+      return(false);
+     }
+
+   vBar1 = ema1;
+   vBar2 = ema2;
+
+   return(true);
 }
 
 //==================================================
@@ -253,7 +476,7 @@ int GetSignal(string symbol)
       g_sigNoRead++;
 
       if(logOnce)
-         Print("[SIGNAL] SEM LEITURA | ", symbol, " | handles do sinal indisponiveis");
+         Print("[SIGNAL] SEM LEITURA | ", symbol, " | quem mediu=", _Symbol, " | handles do sinal indisponiveis");
 
       return 0;
    }
@@ -269,7 +492,7 @@ int GetSignal(string symbol)
       SignalCacheDrop(symbol);
 
       if(logOnce)
-         Print("[SIGNAL] SEM LEITURA | ", symbol, " | handle do sinal invalido");
+         Print("[SIGNAL] SEM LEITURA | ", symbol, " | quem mediu=", _Symbol, " | handle do sinal invalido");
 
       return 0;
    }
@@ -288,6 +511,11 @@ int GetSignal(string symbol)
 
    // Copiar buffers
    bool copyOK=true;
+// REFINE 23/11 (auditoria): declaradas no escopo da funcao para o bloco de
+// recriacao (ahaixo) poder diagnosticar 4807/BarsCalc=-1 sem var de escopo.
+   int errEmaFast=0, calcEmaFast=0;
+   int errEmaSlow=0, calcEmaSlow=0;
+   int errRsi=0,    calcRsi=0;
 
    ResetLastError();
 
@@ -297,12 +525,13 @@ int GetSignal(string symbol)
       // calcula o indicador de forma assincrona depois de cada reload e o
       // valor sai no ciclo seguinte; a linha passa a dizer qual dos dois
       // casos e, em 1x/hora por CONTA e por simbolo (eram 15 instancias).
-      int errEmaFast = GetLastError();
-      int calcEmaFast = BarsCalculated(emaFastHandle);
+      errEmaFast = GetLastError();
+      calcEmaFast = BarsCalculated(emaFastHandle);
 
       if(AccountLogGatePodeImprimir("signosem_" + symbol + "_ema_fast", 3600))
-         Print("[SIGNAL] SEM LEITURA | ", symbol, " | ",
-               (calcEmaFast < 3 ? "EMA Fast em aquecimento (MT5 calcula apos reload)" : "falha ao copiar EMA Fast"),
+         Print("[SIGNAL] SEM LEITURA | ", symbol, " | quem mediu=", _Symbol, " | ",
+               (calcEmaFast < 0 || errEmaFast == 4807 ? "EMA Fast HANDLE INVALIDO (4807) - recriado" :
+                (calcEmaFast < 3 ? "EMA Fast em aquecimento (MT5 calcula apos reload)" : "falha ao copiar EMA Fast")),
                " | BarsCalc=", calcEmaFast, " | Error=", errEmaFast,
                " | aviso 1x/hora por conta e simbolo");
 
@@ -317,12 +546,13 @@ int GetSignal(string symbol)
       // calcula o indicador de forma assincrona depois de cada reload e o
       // valor sai no ciclo seguinte; a linha passa a dizer qual dos dois
       // casos e, em 1x/hora por CONTA e por simbolo (eram 15 instancias).
-      int errEmaSlow = GetLastError();
-      int calcEmaSlow = BarsCalculated(emaSlowHandle);
+      errEmaSlow = GetLastError();
+      calcEmaSlow = BarsCalculated(emaSlowHandle);
 
       if(AccountLogGatePodeImprimir("signosem_" + symbol + "_ema_slow", 3600))
-         Print("[SIGNAL] SEM LEITURA | ", symbol, " | ",
-               (calcEmaSlow < 3 ? "EMA Slow em aquecimento (MT5 calcula apos reload)" : "falha ao copiar EMA Slow"),
+         Print("[SIGNAL] SEM LEITURA | ", symbol, " | quem mediu=", _Symbol, " | ",
+               (calcEmaSlow < 0 || errEmaSlow == 4807 ? "EMA Slow HANDLE INVALIDO (4807) - recriado" :
+                (calcEmaSlow < 3 ? "EMA Slow em aquecimento (MT5 calcula apos reload)" : "falha ao copiar EMA Slow")),
                " | BarsCalc=", calcEmaSlow, " | Error=", errEmaSlow,
                " | aviso 1x/hora por conta e simbolo");
 
@@ -337,12 +567,13 @@ int GetSignal(string symbol)
       // calcula o indicador de forma assincrona depois de cada reload e o
       // valor sai no ciclo seguinte; a linha passa a dizer qual dos dois
       // casos e, em 1x/hora por CONTA e por simbolo (eram 15 instancias).
-      int errRsi = GetLastError();
-      int calcRsi = BarsCalculated(signalRSIHandle);
+      errRsi = GetLastError();
+      calcRsi = BarsCalculated(signalRSIHandle);
 
       if(AccountLogGatePodeImprimir("signosem_" + symbol + "_rsi", 3600))
-         Print("[SIGNAL] SEM LEITURA | ", symbol, " | ",
-               (calcRsi < 3 ? "RSI em aquecimento (MT5 calcula apos reload)" : "falha ao copiar RSI"),
+         Print("[SIGNAL] SEM LEITURA | ", symbol, " | quem mediu=", _Symbol, " | ",
+               (calcRsi < 0 || errRsi == 4807 ? "RSI HANDLE INVALIDO (4807) - recriado" :
+                (calcRsi < 3 ? "RSI em aquecimento (MT5 calcula apos reload)" : "falha ao copiar RSI")),
                " | BarsCalc=", calcRsi, " | Error=", errRsi,
                " | aviso 1x/hora por conta e simbolo");
 
@@ -353,7 +584,18 @@ int GetSignal(string symbol)
    // entrada da cache e descartada para o par sarar na leitura seguinte.
    if(!copyOK)
    {
+      // REFINE 23/11 (auditoria): BarsCalc=-1/Error=4807 e HANDLE RECUSADO,
+      // nao aquecimento. Recriamos no MESMO ciclo (1x/15min por simbolo) em
+      // vez de esperar o proximo scan - antes o par ficava 95x/dia sem leitura.
+      bool handleRecusado = (calcEmaFast < 0 || calcEmaSlow < 0 || calcRsi < 0 ||
+                             errEmaFast == 4807 || errEmaSlow == 4807 || errRsi == 4807);
+      // REFINE 23/11: recriar ANTES de descartar so se a entrada ainda existir;
+      // SignalCacheDrop ja liberta os handles, logo tem de vir DEPOIS.
+      bool podeTentar = (handleRecusado && AccountLogGatePodeImprimir("sigrecreate_" + symbol, 900));
       SignalCacheDrop(symbol);
+      if(podeTentar && SignalEnsureHandles(symbol))
+         Print("[SIGNAL] HANDLE RECRIADO | ", symbol, " | grafico=", _Symbol,
+               " | acao=copia no proximo ciclo");
       g_sigNoRead++;
       return 0;
    }
@@ -426,18 +668,49 @@ int GetSignal(string symbol)
             }
 
             if(hFastTmp != INVALID_HANDLE)
-               IndicatorRelease(hFastTmp);
+               XAI_HandleReleaseIfUnowned(hFastTmp);
 
             if(hSlowTmp != INVALID_HANDLE)
-               IndicatorRelease(hSlowTmp);
+               XAI_HandleReleaseIfUnowned(hSlowTmp);
+
+            // v1.2.195 - P1.3592: TERCEIRA VIA. O iMA pode devolver lixo com a
+            // serie de preco sa (medido em USDBRL e USDCOP, 10/11/2026): nesse
+            // caso os FECHOS sao a unica fonte fiavel e a EMA e recalculada
+            // localmente a partir deles. Se passar, o simbolo volta a ter
+            // leitura e deixa de negar entrada por defeito de leitura.
+            if(!releu)
+            {
+               double localFast1 = 0.0;
+               double localFast2 = 0.0;
+               double localSlow1 = 0.0;
+               double localSlow2 = 0.0;
+
+               if(SignalEmaFromCloses(symbol, PERIOD_CURRENT, FastEMA, bidRef, localFast1, localFast2) &&
+                  SignalEmaFromCloses(symbol, PERIOD_CURRENT, SlowEMA, bidRef, localSlow1, localSlow2))
+               {
+                  fast[1] = localFast1;
+                  fast[2] = localFast2;
+                  slow[1] = localSlow1;
+                  slow[2] = localSlow2;
+                  releu   = true;
+
+                  if(AccountLogGatePodeImprimir("sigemalocal_" + symbol, 3600))
+                     Print("[SIGNAL] EMA RECALCULADA | ", symbol, " | quem mediu=", _Symbol,
+                           " | o iMA devolveu series fora de escala e a EMA foi recalculada dos fechos",
+                           " | EMAfast=", DoubleToString(fast[1], _Digits),
+                           " | EMAslow=", DoubleToString(slow[1], _Digits),
+                           " | bid=", DoubleToString(bidRef, _Digits),
+                           " | aviso 1x/hora por conta e simbolo");
+               }
+            }
 
             if(!releu)
             {
                g_sigNoRead++;
 
                if(AccountLogGatePodeImprimir("signolixo_" + symbol, 600))
-                  Print("[SIGNAL] SEM LEITURA | ", symbol,
-                        " | series de EMA implausiveis | EMAfast=", DoubleToString(fast[1], _Digits),
+                  Print("[SIGNAL] SEM LEITURA | ", symbol, " | quem mediu=", _Symbol,
+                        " | series de EMA implausiveis e fechos tambem fora de escala | EMAfast=", DoubleToString(fast[1], _Digits),
                         " | EMAslow=", DoubleToString(slow[1], _Digits),
                         " | bid=", DoubleToString(bidRef, _Digits),
                         " | cache DESCARTADO");
@@ -454,6 +727,22 @@ int GetSignal(string symbol)
       sinalLocal = 1;
    else if(fast[1]<slow[1] && rsi[1]>RSIPullbackSell && rsi[1]<rsi[2])
       sinalLocal = -1;
+
+   // v1.2.244 (25/11/2026) - P1.3675: O SINAL PASSA A PEDIR A MESMA CONFIRMACAO
+   // QUE O VALIDADOR VAI EXIGIR (M15).
+   // MEDIDO no run 01-08/10/2026 (GOLD M5): 4835 resumos de scanner com
+   // "sinais=3 | trades=0 | bloqueios=3 | AllowTrade=3" e 797 linhas
+   // "[VALIDATION] BLOCK | MTF | GOLD". O gerador emitia BUY com EMA20>EMA50
+   // no M5 enquanto a M15 estava do outro lado, e o sinal nascia condenado:
+   // 100% dos sinais morriam numa guarda que o proprio gerador podia ter
+   // consultado. Agora a direcao so nasce se a M15 confirmar. A guarda do
+   // validador continua ligada (EnableMTFConfirmation) e passa a concordar
+   // com o gerador - nada e desligado e nada e afrouxado.
+   if(sinalLocal == 1 && !ConfirmBuyMTF(symbol))
+      sinalLocal = 0;
+
+   if(sinalLocal == -1 && !ConfirmSellMTF(symbol))
+      sinalLocal = 0;
 
    if(sinalLocal != 0)
    {
@@ -485,22 +774,41 @@ int GetSignal(string symbol)
         {
          datetime agoraSinal = TimeCurrent();
 
-         if(dirVal[idxDir] != sinalLocal)
-            imprimirSinal = true;
-         else if((agoraSinal - dirTs[idxDir]) >= 3600 &&
-                 AccountLogGatePodeImprimir("sig_dir_" + symbol, 3600))
-            imprimirSinal = true;
+         // P1.3522 (v1.2.193) - MEDIDO em 10/11/2026: dirSim/dirVal/dirTs sao
+         // static (RAM) e cada recarga de grafico apaga-os, portanto a leitura
+         // antiga volta a parecer NOVA. Foi assim que a mesma linha
+         //   [SIGNAL] BUY | XAUUSD | RSI[1]=38.80
+         // saiu 8 vezes entre 10:07:57 e 10:48:20 com o RSI identico, contra a
+         // regra de 1 linha por hora. A ultima direcao PUBLICADA passa a viver
+         // em GlobalVariable por CONTA e simbolo (o mesmo desenho do latch e do
+         // cooldown em Core/MarketScanner.mqh), que sobrevive a recarga; o portao
+         // persistente AccountLogGatePodeImprimir continua a mandar na repeticao.
+         // Nenhuma regra de sinal, lote, alvo, stop ou risco muda: so a mensagem.
+         string gvDir  = "XAI_PRO_SIGDIR_" + symbol + "_" +
+                         IntegerToString((long)AccountInfoInteger(ACCOUNT_LOGIN));
+         bool   temGV  = GlobalVariableCheck(gvDir);
+         int    dirPub = temGV ? (int)GlobalVariableGet(gvDir) : 0;
+         bool   mudou  = (dirPub != sinalLocal);
+         bool   venceu = (!temGV || (agoraSinal - dirTs[idxDir]) >= 3600);
 
-         if(imprimirSinal)
+         if(mudou || venceu)
            {
-            dirVal[idxDir] = sinalLocal;
-            dirTs[idxDir]  = agoraSinal;
+            if(mudou || AccountLogGatePodeImprimir("sig_dir_" + symbol, 3600))
+              {
+               imprimirSinal = true;
+               GlobalVariableSet(gvDir, (double)sinalLocal);
+              }
            }
+
+         dirVal[idxDir] = sinalLocal;
+         dirTs[idxDir]  = agoraSinal;
         }
 
       if(logOnce && imprimirSinal)
-         Print(sinalLocal > 0 ? "[SIGNAL] BUY | " : "[SIGNAL] SELL | ",
-               symbol, " | RSI[1]=", DoubleToString(rsi[1], 2));
+         Print("[SIGNAL] ", (sinalLocal > 0 ? "BUY" : "SELL"),
+               " | ", symbol,
+               " | quem mediu=", _Symbol,
+               " | RSI[1]=", DoubleToString(rsi[1], 2));
 
       return sinalLocal;
    }
@@ -548,7 +856,7 @@ int GetSignal(string symbol)
       if(dg <= 0)
          dg = 5;
 
-      Print("[SIGNAL] NEUTRO | ", symbol,
+      Print("[SIGNAL] NEUTRO | ", symbol, " | quem mediu=", _Symbol,
             " | tendencia=", (fast[1] > slow[1] ? "ALTA" : "BAIXA"),
             " | EMA50=", DoubleToString(fast[1], dg),
             " EMA200=", DoubleToString(slow[1], dg),

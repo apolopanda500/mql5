@@ -1,4 +1,4 @@
-﻿//+------------------------------------------------------------------+
+//+------------------------------------------------------------------+
 //| CircuitBreaker.mqh                                               |
 //| Circuit Breaker System                                           |
 //| XAU_AI_PRO v1.2.9                                                  |
@@ -763,7 +763,7 @@ double CCircuitBreaker::GetATRValue(
    }
 
 
-   IndicatorRelease(
+   XAI_HandleReleaseIfUnowned(
       handle
    );
 
@@ -834,7 +834,7 @@ double CCircuitBreaker::GetAverageATR(
       );
 
 
-   IndicatorRelease(
+   XAI_HandleReleaseIfUnowned(
       handle
    );
 
@@ -1614,4 +1614,4 @@ void FailSafeRegisterBrokerError()
 // END
 //==================================================
 
-#endif  f
+#endif

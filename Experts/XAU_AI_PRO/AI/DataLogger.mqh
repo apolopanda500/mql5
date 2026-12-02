@@ -163,6 +163,62 @@ double DL_GetSpread(
 // INICIALIZAÃ‡ÃƒO
 //==================================================
 
+// P1.3683 (01/12/2026) - TRINCO DE ESCRITA DO dataset.csv
+//==================================================
+// MEDIDO em 01/12/2026 (probes 3 e 4, build 6363):
+//  - FileLock/FileUnlock NAO existem no MQL5 (erro de compilacao).
+//  - FileOpen SEM FILE_SHARE_READ/FILE_SHARE_WRITE equivale a
+//    dwShareMode=0 do Windows = mutex real do sistema operativo:
+//    exclui ate leitores que concedem shares (err 5004 = ocupado).
+//  - O dataFile persistente das 13 instancias (com shares) BLOQUEIA
+//    qualquer abertura exclusiva do MESMO ficheiro, portanto o trinco
+//    nao pode ser o dataset.csv - tem de ser um ficheiro sentinela.
+// O trinco liberta-se sozinho quando o dono fecha o handle ou morre,
+// logo nao existe risco de lock obsoleto.
+#define DL_LOCK_FILE  "Data\\dataset.lock"
+#define DL_LOCK_TRIES 200
+#define DL_LOCK_SLEEP 5
+
+//+------------------------------------------------------------------+
+//| Adquire o trinco exclusivo do dataset. Devolve o handle ou -1.   |
+//+------------------------------------------------------------------+
+int DataLoggerLock()
+  {
+   int tentativas=0;
+
+   while(tentativas<DL_LOCK_TRIES)
+     {
+      tentativas++;
+
+      ResetLastError();
+
+      int h=FileOpen(
+                      DL_LOCK_FILE,
+                      FILE_READ | FILE_WRITE | FILE_TXT | FILE_ANSI
+                   );
+
+      if(h!=INVALID_HANDLE)
+         return h;
+
+      Sleep(DL_LOCK_SLEEP);
+     }
+
+   return INVALID_HANDLE;
+  }
+
+//+------------------------------------------------------------------+
+//| Liberta o trinco do dataset.                                     |
+//+------------------------------------------------------------------+
+void DataLoggerUnlock(int &h)
+  {
+   if(h!=INVALID_HANDLE)
+     {
+      FileClose(h);
+      h=INVALID_HANDLE;
+     }
+  }
+
+
 //+------------------------------------------------------------------+
 //|                                                                  |
 //+------------------------------------------------------------------+
@@ -210,25 +266,36 @@ bool DataLoggerInit()
 // CABEÃ‡ALHO
 //================================================
 
-   if(FileSize(dataFile)==0)
+   int dlInitLock=DataLoggerLock();
+
+   if(dlInitLock==INVALID_HANDLE)
      {
-      FileWrite(
-         dataFile,
-         "Time",
-         "Symbol",
-         "Open",
-         "High",
-         "Low",
-         "Close",
-         "Volume",
-         "Spread",
-         "ATR",
-         "ADX",
-         "RSI","KCI_VD","KCI_MAIN","KDI_PLUS","KDI_MINUS"
-      );
+      Print("[DATA] TRINCO OCUPADO no arranque | cabecalho nao verificado nesta instancia");
+     }
+   else
+     {
+      if(FileSize(dataFile)==0)
+        {
+         FileWrite(
+            dataFile,
+            "Time",
+            "Symbol",
+            "Open",
+            "High",
+            "Low",
+            "Close",
+            "Volume",
+            "Spread",
+            "ATR",
+            "ADX",
+            "RSI","KCI_VD","KCI_MAIN","KDI_PLUS","KDI_MINUS"
+         );
 
 
-      FileFlush(dataFile);
+         FileFlush(dataFile);
+        }
+
+      DataLoggerUnlock(dlInitLock);
      }
 
 
@@ -479,16 +546,53 @@ void SaveMarketData(string symbol="")
 // GRAVAÃ‡ÃƒO
 //================================================
 
-   FileSeek(
-      dataFile,
-      0,
-      SEEK_END
-   );
+   // P1.3683 (01/12/2026): o FileSeek(dataFile,0,SEEK_END) daqui foi
+   // substituido pela aquisicao do trinco exclusivo. Sem trinco NAO se
+   // escreve: um registo perdido e melhor do que um dataset corrompido.
+   int dlLock=DataLoggerLock();
 
+   if(dlLock==INVALID_HANDLE)
+     {
+      Print("[DATA] TRINCO OCUPADO | ", symbol, " | registo descartado para nao corromper o dataset");
+
+      return;
+     }
+
+   // P1.3681 (01/12/2026): A ESCRITA CONCORRENTE DO dataset.csv.
+   // MEDIDO em 01/12/2026 no ficheiro vivo: 570 de 35.728 linhas (1,6%)
+   // truncadas, com amostras '9.16 04:25:00,USDSEK,...' e '.16 04:30:00,...'.
+   // CAUSA: as 13 instancias mantinham cada uma o SEU handle aberto e o SEU
+   // fim-de-ficheiro em cache (dataFile), portanto uma instancia que tinha
+   // lido o EOF antes de outra escrever gravava por cima dos bytes alheios -
+   // a mesma classe de defeito que o P1.16 corrigiu no trade_history.csv.
+   // CORRECAO: ABRIR -> SEEK(END) -> ESCREVER -> FLUSH -> FECHAR por registo,
+   // com partilha declarada, para o fim do ficheiro ser lido no instante da
+   // escrita e nao de uma cache. O handle persistente dataFile fica apenas
+   // como marcador de inicializacao, porque o guarda do topo depende dele.
+   static int dlWriteHandle=INVALID_HANDLE;
+
+   if(dlWriteHandle!=INVALID_HANDLE)
+     {
+      FileClose(dlWriteHandle);
+      dlWriteHandle=INVALID_HANDLE;
+     }
+
+   dlWriteHandle=FileOpen("Data\\dataset.csv",
+                          FILE_READ|FILE_WRITE|FILE_CSV|FILE_UNICODE|FILE_SHARE_READ|FILE_SHARE_WRITE,
+                          ',');
+
+   if(dlWriteHandle==INVALID_HANDLE)
+     {
+      Print("[DATA] WRITE OPEN ERROR | ", symbol, " | codigo=", GetLastError());
+      DataLoggerUnlock(dlLock);
+      return;
+     }
+
+   FileSeek(dlWriteHandle, 0, SEEK_END);
 
    uint written=
       FileWrite(
-         dataFile,
+         dlWriteHandle,
 
          TimeToString(
             closedBarTime,
@@ -526,11 +630,16 @@ void SaveMarketData(string symbol="")
          GetLastError()
       );
 
+      DataLoggerUnlock(dlLock);
       return;
      }
 
 
-   FileFlush(dataFile);
+   FileFlush(dlWriteHandle);
+   FileClose(dlWriteHandle);
+   dlWriteHandle=INVALID_HANDLE;
+
+   DataLoggerUnlock(dlLock);
 
 
 // Atualiza somente depois da gravaÃ§Ã£o correta

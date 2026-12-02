@@ -103,6 +103,113 @@ public:
       return(idade > g_xaiStaleLimite);
      }
 
+   //--------------------------------------------------
+   // v1.2.249 (30/11/2026) - MERCADO FECHADO NAO E AVARIA
+   //--------------------------------------------------
+   // MEDIDO em 30/11/2026 10:16 no grafico USDBRL (CHART12 do perfil
+   // XAI_FROTA13): "[TRADE BLOCK] COTACAO VELHA (timer) | USDBRL |
+   // idade=231380s | limite=900s". 231 380 s = 64 h, exactamente o fim de
+   // semana: o USDBRL nao tem sessao sabado/domingo, logo o preco PARADO era
+   // o comportamento correcto do servidor, nao um feed quebrado. As 10:30:29
+   // do mesmo dia a linha seguinte foi "COTACAO VOLTOU | idade=0s" - a sessao
+   // de segunda abriu. Nada estava avariado e o jornal dizia o contrario.
+   //
+   // O guarda continua a VETAR (fail-closed, ver CotacaoVelha): preco parado
+   // nao opera, aberto ou fechado. O que muda e' a LEITURA do evento - quem
+   // chama passa a distinguir "sessao encerrada" (esperado) de "feed parado
+   // com a sessao aberta" (avaria) e so a segunda e' [TRADE BLOCK].
+   //
+   // Devolve TRUE quando nao ha informacao de sessoes (corretora que nao
+   // publica horarios): nesse caso nunca se afirma "fechado" e a avaria
+   // continua a ser reportada como antes. Fail-safe, nao fail-silent.
+   static bool MercadoAberto(const string symbol)
+     {
+      if(symbol == "")
+         return(true);
+
+      datetime agora = TimeTradeServer();
+
+      if(agora <= 0)
+         agora = TimeCurrent();
+
+      if(agora <= 0)
+         return(true);   // sem relogio nao se afirma que esta fechado
+
+      MqlDateTime relogio;
+      TimeToStruct(agora, relogio);
+
+      ENUM_DAY_OF_WEEK dia = (ENUM_DAY_OF_WEEK)relogio.day_of_week;
+
+      long segundoDoDia = (long)relogio.hour * 3600 + (long)relogio.min * 60 + (long)relogio.sec;
+
+      int sessoes = 0;
+
+      for(uint indice = 0; indice < 8; indice++)
+        {
+         datetime inicio = 0;
+         datetime fim    = 0;
+
+         if(!SymbolInfoSessionTrade(symbol, dia, indice, inicio, fim))
+            break;
+
+         sessoes++;
+
+         long de  = (long)inicio % 86400;
+         long ate = (long)fim    % 86400;
+
+         if(de < 0)  de  += 86400;
+         if(ate < 0) ate += 86400;
+
+         // Sessao que atravessa a meia-noite (ex.: 22:00 -> 02:00).
+         if(ate <= de)
+           {
+            if(segundoDoDia >= de || segundoDoDia < ate)
+               return(true);
+           }
+         else
+           if(segundoDoDia >= de && segundoDoDia < ate)
+              return(true);
+        }
+
+      if(sessoes <= 0)
+         return(true);   // sem horarios publicados: nao se afirma "fechado"
+
+      return(false);     // ha horarios e nenhum contem a hora actual
+     }
+
+   //--------------------------------------------------
+   // v1.2.249 (30/11/2026) - REANIMACAO ACTIVA DO FEED
+   //--------------------------------------------------
+   // Ate aqui o guarda apenas VETAVA. Um simbolo com a sessao aberta e o
+   // preco parado ficava parado para sempre: o OnTick nao corre sem tick,
+   // portanto nada voltava a pedir cotacoes ao servidor por iniciativa do EA.
+   // SymbolSelect renova a subscricao e CopyRates forca o terminal a pedir
+   // historico recente - as duas accoes que, do lado do programa, fazem o
+   // terminal voltar a falar com o servidor sobre aquele simbolo.
+   //
+   // Nao negocia, nao altera risco e nao mexe em posicoes: so pede dados.
+   // Devolve TRUE quando o tick passou a estar dentro do limite.
+   static bool Reanimar(const string symbol)
+     {
+      if(symbol == "")
+         return(false);
+
+      SymbolSelect(symbol, true);
+
+      MqlRates velas[];
+      CopyRates(symbol, PERIOD_M5, 0, 3, velas);
+
+      int idade = IdadeSegundos(symbol);
+
+      if(idade < 0)
+         return(false);
+
+      if(g_xaiStaleLimite <= 0)
+         return(true);
+
+      return(idade <= g_xaiStaleLimite);
+     }
+
    static string Diagnostico(const string symbol)
      {
       int idade = IdadeSegundos(symbol);

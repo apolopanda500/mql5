@@ -225,15 +225,28 @@ string NormalizeAISymbol(string symbol)
       deBolsa = (SymbolInfoInteger(symbol, SYMBOL_TRADE_EXEMODE) == SYMBOL_TRADE_EXECUTION_EXCHANGE);
 
    if((up=="GOLD" || up=="XAU") && !deBolsa)
-      return "XAUUSD";
+   {
+      // v1.2.168 (23/11/2026) - D-218: o alias GOLD->XAUUSD so vale se
+      // XAUUSD existir NESTE terminal. MEDIDO nesta corretora: o metal
+      // chama-se GOLD e o simbolo XAUUSD nao existe (Market Watch vazio).
+      // O gateway respondia "MT5 nao devolveu candles para XAUUSD H1" e o
+      // grafico do metal ficava sem IA com o modelo MULTI_METALS/GOLD vivo.
+      if(SymbolInfoInteger("XAUUSD", SYMBOL_DIGITS) > 0)
+         return AIGatewayAliasResolve("XAUUSD");
+
+      return AIGatewayAliasResolve(up);
+   }
 
    if(up=="BTC")
-      return "BTCUSD";
+      return AIGatewayAliasResolve("BTCUSD");
 
    if(up=="ETH")
-      return "ETHUSD";
+      return AIGatewayAliasResolve("ETHUSD");
 
-   return up;
+   // v1.2.217 (23/11/2026) - mapeio explicito pedido pelo dono: o valor final
+   // passa pela tabela AIGatewaySymbolAlias (Config.mqh). Vazia por omissao,
+   // logo sem configuracao esta linha nao muda nada face ao D-218.
+   return AIGatewayAliasResolve(up);
 }
 
 
@@ -428,7 +441,27 @@ bool ParsePredictionJSON(string json, string esperado, bool logOnce)
    // VALIDATE SIGNAL
    //================================================
 
-   if(jsonSignal=="")
+   // v1.2.239 (24/11/2026) - P1.3670: A RECUSA DO GATEWAY NAO E JSON INVALIDO.
+   // MEDIDO em 24/11/2026 23:12:55.629 (Nvidia): o ficheiro era
+   // {"ok":false,"available":false,"reason":"MT5 nao devolveu candles ..."} e o
+   // journal escreveu "[AI] JSON INVALIDO | SIGNAL=NVIDIA". O bloco de
+   // DISPONIBILIDADE (mais abaixo) corre DEPOIS deste teste, portanto a recusa
+   // explicita morria aqui: nao saia [AI] INDISPONIVEL com o motivo do gateway
+   // e nao se chegava a AIRecordState(..., "UNAVAILABLE", ...), deixando o
+   // [RESUMO] sem distinguir "o meu par nao tem modelo" de "JSON corrompido".
+   // Com available=false o sinal vazio e o esperado e quem trata do assunto e
+   // o bloco de disponibilidade.
+   bool recusaExplicita = false;
+
+   if(jsonAvailable != "")
+   {
+      string avRecusa = jsonAvailable;
+      StringToLower(avRecusa);
+
+      recusaExplicita = (avRecusa == "false" || avRecusa == "0");
+   }
+
+   if(jsonSignal=="" && !recusaExplicita)
    {
       if(logOnce)
          Print(
@@ -890,12 +923,18 @@ string AIGatewayTokenEfetivo()
 // nada muda.
 string AIGatewayPortaEnv()
 {
-   static bool   lido  = false;
+   // v1.2.165 (11/11/2026) - P-01e: a porta e RELIDA do .env a cada 60 s.
+   // MEDIDO: a flag `lido` congelava a porta no primeiro OnTick, portanto
+   // mudar XAU_GATEWAY_PORT no .env nao chegava ao EA em execucao - ao
+   // contrario do que o comentario do token prometia ("o dono corrige o
+   // .env e o EA apanha-o em 15 min"). Um FileOpen por minuto e barato;
+   // um EA cego ao .env custa o dia inteiro.
+   static datetime lidoEm = 0;
    static string porta = "";
 
-   if(!lido)
+   if(lidoEm == 0 || (AIClockRelogio() - lidoEm) > 60)
      {
-      lido = true;
+      lidoEm = AIClockRelogio();
 
       int h = FileOpen("XAU_AI_PRO\\.env",
                        FILE_READ | FILE_TXT | FILE_ANSI | FILE_SHARE_READ | FILE_SHARE_WRITE);
@@ -1810,6 +1849,27 @@ string ExtractJSON(
 // BUY SIGNAL CHECK
 //==================================================
 
+// v1.2.202 - P1.3601: a etiqueta AI_BLOCK era um literal fixo para tres causas.
+string AIBlockCausa(string symbol="")
+{
+   if(symbol=="")
+      symbol=_Symbol;
+   string estado=(AI_Signal=="" ? "SEM_LEITURA" : AI_Signal);
+   if(estado=="UNAVAILABLE")
+     {
+      if(AI_Symbol!=symbol)
+         return("sem leitura desta instancia");
+      if(AI_ModelVersion=="")
+         return("gateway sem modelo publicado");
+      return("previsao recusada ou vencida");
+     }
+   if(estado=="ERROR")
+      return("erro de transporte ou de resposta do gateway");
+   if(estado=="HOLD")
+      return("modelo publicado em HOLD");
+   return("estado nao executa vel");
+}
+
 bool AIBuyAllowed(
    string symbol=""
 )
@@ -1845,7 +1905,7 @@ bool AIBuyAllowed(
          " | ",
          symbol
       );
-      EventAIBlock(symbol, "AI_" + AI_Signal);  // ETAPA 15.6
+      EventAIBlock(symbol, "AI_" + AI_Signal, AIBlockCausa(symbol));  // ETAPA 15.6 + P1.3601
       return false;
    }
 
@@ -1895,7 +1955,7 @@ bool AISellAllowed(
          " | ",
          symbol
       );
-      EventAIBlock(symbol, "AI_" + AI_Signal);  // ETAPA 15.6
+      EventAIBlock(symbol, "AI_" + AI_Signal, AIBlockCausa(symbol));  // ETAPA 15.6 + P1.3601
       return false;
    }
 

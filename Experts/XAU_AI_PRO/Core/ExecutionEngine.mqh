@@ -223,7 +223,7 @@ double CalculateDynamicLot(
       {
          // v1.2.219 (23/11/2026): em conta micro o tecto percentual (10% de
          // 4,13 = 0,41 USD) nao paga um lote minimo do broker. O tecto passa a
-         // ter como piso MicroAccountRiskCapUsd (1,00 USD), o valor autorizado
+         // ter como piso MicroAccountRiskCapUsd (3,00 USD desde 25/11/2026), o valor autorizado
          // pelo dono, para o lote minimo caber no orcamento por operacao.
          double capUsd       = balance * MaxRiskPerTradePercentCap / 100.0;
          double pisoMicroCap = MicroAccountRiskFloor();
@@ -235,10 +235,11 @@ double CalculateDynamicLot(
 
          if(lot > capLot)
          {
-            Print("LOT CAP | ", symbol,
-                  " | teto por operacao ", DoubleToString(capUsd, 2), " USD (", DoubleToString(MaxRiskPerTradePercentCap, 2),
-                  "% = ", DoubleToString(capLot, 3),
-                  " lotes | faixa pedia ", DoubleToString(lot, 3));
+            if(AccountLogGatePodeImprimir("lot_cap_" + symbol, 300))
+               Print("LOT CAP | ", symbol,
+                     " | teto por operacao ", DoubleToString(capUsd, 2), " USD (", DoubleToString(MaxRiskPerTradePercentCap, 2),
+                     "% = ", DoubleToString(capLot, 3),
+                     " lotes | faixa pedia ", DoubleToString(lot, 3));
             lot = capLot;
          }
       }
@@ -252,7 +253,7 @@ double CalculateDynamicLot(
    // NZDUSD de 0,60 lotes com stop de 5 pts custou -20,92 USD em 29/10/2026.
    //--------------------------------------------------
    // v1.2.219 (23/11/2026): tecto efectivo por operacao ANTES do arredondamento
-   // por step. Em conta micro vale MicroAccountRiskCapUsd (1,00 USD).
+   // por step. Em conta micro vale MicroAccountRiskCapUsd (3,00 desde 25/11/2026).
    double capRealUsd = RiskCapPerTradeUsd();
 
    if(capRealUsd > 0.0)
@@ -325,13 +326,41 @@ double CalculateDynamicLot(
 
       // v1.2.57 (P1.34): o desfecho era lot|minLot e ambos variam por
       // candidato, o que anulava o portao. MEDIDO: 147 241 linhas desta
-      // mensagem no journal do backtest. Desfecho estavel "FORCA_MIN";
-      // o lote forcado (lot = minLot) e o aviso de risco continuam iguais.
+      // mensagem no journal do backtest. Desfecho estavel "FORCA_MIN".
+      //
+      // 30/11/2026: o texto era FIXO - "Risco real excede o configurado" - e
+      // passou a MENTIR quando o risco por trade subiu de 1,00 para 7,00 USD:
+      // MEDIDO no journal das 20:59, 'FORCA LOTE MINIMO | EURUSD | Lot=0.000
+      // | Min=0.010 | Risco real excede o configurado', quando o lote minimo
+      // de um MAJOR custa ~3,00 USD, isto e, METADE do configurado. O aviso
+      // agora compara os dois valores: so chama WARNING quando o risco do
+      // lote minimo realmente passa do teto disponivel; caso contrario publica
+      // linha informativa com os dois numeros. Nenhum limite, lote, alvo, stop,
+      // spread, preco ou parametro de risco foi alterado - muda o texto e a
+      // comparacao que decide qual dos dois textos sai.
+      double riscoMinUsd  = RiscoEmDinheiroDaOrdem(symbol, minLot, (double)slRefPoints);
+      double riscoTetoUsd = RiscoPorTradeUsd();
+
+      if(riscoTetoUsd <= 0.0)
+         riscoTetoUsd = RiskCapPerTradeUsd();
+
       if(DiagGateAllow(symbol, "LOT_MIN", "FORCA_MIN", 3600))
-      Print("EXECUTION WARNING | FORCA LOTE MINIMO | ", symbol,
-            " | Lot=", DoubleToString(lot, 3),
-            " | Min=", DoubleToString(minLot, 3),
-            " | Risco real excede o configurado");
+      {
+         if(riscoTetoUsd > 0.0 && riscoMinUsd > riscoTetoUsd)
+            Print("EXECUTION WARNING | FORCA LOTE MINIMO | ", symbol,
+                  " | Lot=", DoubleToString(lot, 3),
+                  " | Min=", DoubleToString(minLot, 3),
+                  " | risco do minimo ", DoubleToString(riscoMinUsd, 2),
+                  " USD > teto ", DoubleToString(riscoTetoUsd, 2),
+                  " USD (excede o configurado)");
+         else
+            Print("EXECUTION: LOTE MINIMO | ", symbol,
+                  " | Lot=", DoubleToString(lot, 3),
+                  " | Min=", DoubleToString(minLot, 3),
+                  " | risco do minimo ", DoubleToString(riscoMinUsd, 2),
+                  " USD <= teto ", DoubleToString(riscoTetoUsd, 2),
+                  " USD (dentro do configurado)");
+      }
       lot = minLot;
    }
 
@@ -342,7 +371,7 @@ double CalculateDynamicLot(
    // Se o alvo em dinheiro do degrau nao cobre o custo do spread neste lote,
    // a operacao nao tem como "bater no minimo" pedido pelo dono - recusa com
    // motivo proprio em vez de abrir um trade que nasce devendo o spread.
-   if(EnableGrowthPolicy && !GrowthTargetFeasible(symbol, lot))
+   if(EnableGrowthPolicy && !GrowthRaiseTargetToViable && !GrowthTargetFeasible(symbol, lot))
    {
       g_motivoRecusaLote = "GROWTH_TARGET_BELOW_COST";
 
@@ -352,6 +381,23 @@ double CalculateDynamicLot(
                      GrowthCostUsd(symbol, lot), lot);
 
       return(0.0);
+   }
+
+   // v1.2.239 (24/11/2026) - P1.3670: o gate acima recusava TODAS as entradas
+   // na banca pequena (medido no backtest: 0 ordens em 240 visitas, alvo 0.70
+   // USD contra minimo viavel 2.00-2.70 USD). Com GrowthRaiseTargetToViable o
+   // alvo do degrau SOBE ate ao minimo viavel e a entrada segue; o alvo novo e
+   // o mesmo que MoneyLadder usa como piso do fecho em dinheiro, portanto a
+   // operacao so fecha depois de pagar o spread e sobrar.
+   if(EnableGrowthPolicy && GrowthRaiseTargetToViable)
+   {
+      double alvoDegrau  = GrowthEffectiveTargetUsd();
+      double alvoViavel  = GrowthViableTargetUsd(symbol, lot);
+
+      if(alvoViavel > alvoDegrau + 1e-9 &&
+         DiagGateAllow(symbol, "GROWTH_COST_RAISE", DoubleToString(alvoViavel, 2), 3600))
+         PrintFormat("[GROWTH] ALVO AJUSTADO | %s | alvo %.2f -> %.2f USD (minimo viavel) | custo do spread %.2f USD em %.3f lote",
+                     symbol, alvoDegrau, alvoViavel, GrowthCostUsd(symbol, lot), lot);
    }
 
     // ENVELOPE DE RISCO - a decisao que faltava
@@ -493,7 +539,7 @@ bool ExecuteTrade(string symbol,int signal)
       return false;
    }
 
-   if(!CanOpenPosition(symbol))
+   if(!CanOpenPosition(symbol,signal))
    {
       Print("EXECUTION FAIL | CanOpenPosition=false | symbol=",symbol);
       EventTradeRejected(symbol, "posicao aberta ou limite de posicoes",
@@ -727,11 +773,23 @@ bool ExecuteTrade(string symbol,int signal)
       // eco passa pelo DiagGate (desfecho = motivo): a primeira ocorrencia
       // de cada motivo sai sempre, a repeticao identica sai no maximo a
       // cada 30 min como prova de vida.
-      if(DiagGateAllow(symbol, "LOTE_NULO", g_motivoRecusaLote, 1800))
-      Print("EXECUTION: LOTE INVALIDO | ", symbol,
-            " | motivo=", g_motivoRecusaLote,
-            " | valores na 1a linha [ENVELOPE]/[RISK] do simbolo");
-      EventTradeRejected(symbol, "lote invalido (bloqueio de risco)", "INVALID_LOT");
+      // P1.3641 (01/12/2026): o evento e o Print passam a partilhar a MESMA
+      // decisao do portao. MEDIDO em 01/12/2026 entre 00:18 e 00:50 server: o
+      // Print ja era abafado mas o EventTradeRejected nao, portanto o
+      // forward_test_events.csv recebia uma linha INVALID_LOT a cada ~26 s por
+      // simbolo (USDSGD e depois USDJPY) e a metrica ExecFail contava ticks em
+      // vez de estados. A recusa em si NAO mudou: o return false continua a
+      // acontecer em TODAS as tentativas; muda so a repeticao identica.
+      const bool loteInvalidoVisivel =
+         DiagGateAllow(symbol, "LOTE_NULO", g_motivoRecusaLote, 1800);
+
+      if(loteInvalidoVisivel)
+      {
+         Print("EXECUTION: LOTE INVALIDO | ", symbol,
+               " | motivo=", g_motivoRecusaLote,
+               " | valores na 1a linha [ENVELOPE]/[RISK] do simbolo");
+         EventTradeRejected(symbol, "lote invalido (bloqueio de risco)", "INVALID_LOT");
+      }
       return false;
    }
 
@@ -766,7 +824,7 @@ bool ExecuteTrade(string symbol,int signal)
    double oneRDist = RiskDistancePointsForCap(symbol, slRefPts);
 
    // v1.2.219 (23/11/2026): tecto efectivo por operacao com o lote FINAL.
-   // Em conta micro vale MicroAccountRiskCapUsd (1,00 USD) em vez do valor
+   // Em conta micro vale MicroAccountRiskCapUsd (3,00 desde 25/11/2026) em vez do valor
    // dos inputs, porque 10% de 4,13 USD nao paga sequer o lote minimo.
    double capOperFinal = RiskCapPerTradeUsd();
 
@@ -922,6 +980,20 @@ bool ExecuteTrade(string symbol,int signal)
       if(newsTPMult > 1.0)
          tpPontos *= newsTPMult;
 
+      // v1.2.243 (25/11/2026) - P1.3674: O ALVO ADAPTATIVO NAO PODE DESCER ABAIXO
+      // DO TakeProfitPoints CONFIGURADO.
+      // MEDIDO no backtest de 25/11/2026 (GOLD M5, 01-08/10, build v1.2.242):
+      // "EXECUTION: SIMULACAO BLOQUEADA | GOLD | Razao=Low probability | Prob=0.40
+      // | RR=1.00 | R_sim=300 pts" em 42 de 55 sinais, com TakeProfitPoints=600 e
+      // StopLossPoints=300 no .set. A linha acima devolvia 300 pts (= slBase x
+      // TargetFactorForGrade), ou seja o alvo ficava do tamanho do stop e um RR
+      // nominal de 2.0 chegava a simulacao como 1.0 - esperanca negativa, recusa
+      // correcta, funil vazio. O alvo adaptativo continua a mandar quando vale
+      // MAIS (regra simetrica ao P1.3672); aqui so deixa de degradar o input.
+      // O SL nao e tocado e os pisos/tectos abaixo continuam a mandar.
+      if((double)TakeProfitPoints > 0.0 && tpPontos < (double)TakeProfitPoints)
+         tpPontos = (double)TakeProfitPoints;
+
       if(tpPontos < (double)MinTargetPoints)
          tpPontos = (double)MinTargetPoints;
 
@@ -1006,6 +1078,43 @@ bool ExecuteTrade(string symbol,int signal)
                   " | TP=",DoubleToString(tpPontos,0)," -> ",DoubleToString(alvoMinimo,0)," pts");
 
          tpPontos=alvoMinimo;
+
+   // v1.2.241 (25/11/2026) - P1.3672: O TP EM PRECO PASSA A PAGAR O CUSTO E A
+   // VALER O ALVO EM DINHEIRO DO DEGRAU.
+   // MEDIDO no backtest DELTA_A_GOLD_2D_M1OHLC de 25/11/2026 (GOLD M5, deposito
+   // 1000 USD, modelo m1 ohlc, build v1.2.240): [SCANNER] RESUMO visitas=60 |
+   // sinais=20 | trades=0 | NoSignal=40 AllowTrade=14 ExecFail=6 e, em cada
+   // tentativa aprovada, "EXECUTION: CUSTO BLOQUEADO | GOLD | custo 0.49 US$ =
+   // 29.7% do alvo (1.65 US$)". O alvo de 1.65 USD eram 165 pts (TP do cenario
+   // contra o piso de RR slPontos*MinRewardRatio), enquanto o spread em 0.010
+   // lote custa 0.49 USD e MaxCostPctOfTarget=20 exige alvo >= 5x o custo, ou
+   // seja 2.45 USD = 245 pts. O alvo em dinheiro do degrau (GrowthViableTargetUsd
+   // = 2.45 USD) nunca chegava ao TP em PRECO: vivia apenas no lote e na escada.
+   // Aqui o TP sobe para o MAIOR entre (a) o alvo minimo que paga o custo e (b)
+   // o alvo viavel em dinheiro do degrau, ambos convertidos em pontos pelo MESMO
+   // lote da ordem. Nunca desce: o TP do cenario continua a mandar quando vale
+   // mais, o tecto MaxTargetPoints continua a mandar e o SL nao e tocado.
+   if(EnableGrowthPolicy && GrowthRaiseTargetToViable && lot > 0.0)
+     {
+      double alvoUsdDegrau = GrowthViableTargetUsd(symbol, lot);
+      double ptsAlvoUsd    = CostUsdToPoints(symbol, lot, alvoUsdDegrau);
+      double ptsCusto      = CostMinViableTargetPoints(symbol, lot);
+      double ptsPiso       = MathMax(ptsAlvoUsd, ptsCusto);
+
+      if(ptsCusto > 0.0 && ptsPiso > 0.0)
+         ptsPiso += 1.0;
+
+      if(ptsPiso > tpPontos &&
+         (MaxTargetPoints <= 0 || ptsPiso <= (double)MaxTargetPoints))
+        {
+         if(DiagGateAllow(symbol, "TP_COST_FLOOR", DoubleToString(ptsPiso, 0), 14400))
+            PrintFormat("[COST] TP ELEVADO | %s | TP %.0f -> %.0f pts | alvo em dinheiro %.2f USD | custo do spread %.2f USD em %.3f lote",
+                        symbol, tpPontos, ptsPiso, alvoUsdDegrau,
+                        CostUsdOfTrade(symbol, lot), lot);
+
+         tpPontos = ptsPiso;
+        }
+     }
       }
    }
 

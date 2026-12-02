@@ -221,17 +221,31 @@ bool ScenarioTrendGate(string symbol, int signal, string &reason)
       return(false);
    }
 
-   // v1.2.186 - P1.2338: a folga so vale quando o ATR lido e do MESMO timeframe
-   // da EMA de referencia (`TrendTF`, H1). `GetATR(symbol)` usa
-   // `(ENUM_TIMEFRAMES)Period()`, ou seja o periodo do GRAFICO: num grafico M5
-   // a folga compararia 1 ATR de M5 com uma distancia medida em H1 e valeria
-   // uma fraccao do que o parametro diz. Sem coincidencia de timeframe nao se
-   // aplica folga - fica o rigor antigo.
-   if(ScenarioTrendAtrSlack > 0.0 && Period() == TrendTF)
+   // v1.2.246 (25/11/2026) - P1.3678: A FOLGA ESTAVA PRESA AO TIMEFRAME DO
+   // GRAFICO E POR ISSO NUNCA CORRIA. MEDIDO no journal desta conta real
+   // (25/11/2026 14:02): "TREND BUY | BTCUSD | contramao vetada | tendencia
+   // formada | ADX=23.2 >= 22.0" e "TREND BUY | ETHUSD | ... ADX=22.0 >= 22.0".
+   // A condicao `Period() == TrendTF` so deixava a folga Q-079/B correr num
+   // grafico do MESMO timeframe da EMA200 (H1); os graficos do dono sao M5,
+   // logo a folga NUNCA correu. O ATR passa a ser lido do timeframe de
+   // REFERENCIA (TrendTF), que e o que a folga sempre quis comparar com a
+   // distancia a EMA200. A folga continua a ser ISENCAO SO ao teste da EMA200
+   // (D-086): o veto de tendencia formada (ADX >= ScenarioCounterTrendMaxADX)
+   // continua a valer DENTRO da banda, e o veto de cenario VOLATILE tambem.
+   if(ScenarioTrendAtrSlack > 0.0)
    {
       double emaRef = 0.0;
       double bidRef = SymbolInfoDouble(symbol, SYMBOL_BID);
-      double atrRef = GetATR(symbol);
+      double atrRef = 0.0;
+
+      // ATR do timeframe da EMA de referencia: no grafico do proprio TrendTF
+      // usa-se o handle em cache (GetATR); nos restantes le-se a serie do
+      // TrendTF (ATRFromRates), para a folga comparar ATR de H1 com uma
+      // distancia medida em H1. Sem leitura -> folga nao se aplica (rigor antigo).
+      if(Period() == TrendTF)
+         atrRef = GetATR(symbol);
+      else
+         atrRef = ATRFromRates(symbol, TrendTF, VOLATILITY_ATR_PERIOD);
 
       if(GetTrendEMA(emaRef, symbol) && bidRef > 0.0 && atrRef > 0.0)
       {

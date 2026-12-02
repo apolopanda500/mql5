@@ -111,8 +111,31 @@ int             g_econErrorCount       = 0;
 //======================================================================
 // FERIADOS E DIAS ESPECIAIS
 //======================================================================
+// v1.2.247 (25/11/2026) - AGENTE DELTA: o bloqueio por feriado deixa de ser
+// TOTAL e passa a ser opcional. MEDIDO no journal de 25/11/2026 22:26-22:27:
+// a linha 'Feriado: SIM' saiu em TODAS as instancias (GOLD, EURUSD, BTCUSD,
+// ETHUSD, Nvidia) e CanTrade nascia false em cada ciclo, portanto o dia
+// inteiro ficava zerado por um unico classificador de CALENDARIO - a regra do
+// 4o domingo de novembro (Thanksgiving) cai em 26/11/2026.
+//
+// O DEFEITO E DE ESCOPO, nao de data: a data esta certa, mas o alcance esta
+// errado. Feriado americano fecha a BOLSA (Nvidia/acoes) e reduz o horario de
+// ouro e FX; crypto negocia 24/7 e o broker continua cotando. Uma trava
+// global derivada de um calendario de acoes derrubava BTCUSD e ETHUSD junto.
+//
+// Com false (default) o comportamento NAO muda: a guarda continua a valer
+// exatamente como antes. Com true o classificador devolve dia NORMAL e, por
+// consequencia, dayType, isHoliday, isLowLiquidity e o desconto de -40 no
+// score deixam de ser aplicados juntos. Nenhum limite, lote, alvo, stop,
+// spread ou regra de entrada e de saida foi alterado.
+input bool EnableHolidayTrade = false;
+
 bool IsHolidayDate(int year, int month, int day)
 {
+   // Com a autorizacao ligada, o dia nao e mais classificado como feriado e
+   // toda a cadeia (dayType, isHoliday, isLowLiquidity, score -40) cai junto.
+   if(EnableHolidayTrade) return false;
+
    if(month==1 && day==1) return true;
    if(month==5 && day==1) return true;
    if(month==12 && day==25) return true;

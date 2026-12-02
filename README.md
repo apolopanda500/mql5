@@ -1,4 +1,4 @@
-# XAU_AI_PRO — Expert Advisor MQL5 (v1.2.239)
+# XAU_AI_PRO — Expert Advisor MQL5 (v1.2.259)
 
 > **Plataforma Quantitativa Multi-Ativo para MetaTrader 5** — arquitetura modular de 115 ficheiros MQL5 com guarda dedicada para conta real, controle de custo efetivo em USD, concorrência serializada (Padrão F4) e integração *fail-closed* com o motor de IA.
 

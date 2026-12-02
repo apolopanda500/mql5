@@ -58,6 +58,13 @@ int      g_healthConsecutiveFails = 0;   // F4/P1-1: falhas consecutivas p/ back
 #define HEALTH_BACKOFF_BASE_SEC  2      // F4/P1-1: fator base do backoff exponencial
 #define HEALTH_BACKOFF_MAX_LEVEL 5      // F4/P1-1: nivel maximo de backoff (2^5 = 32x)
 
+// 14/11/2026 - P1.3641: estado da sessao em tres valores (ver
+// HealthSymbolSessionState). Declarado aqui porque o preprocessador
+// exige o #define antes do primeiro uso.
+#define HEALTH_SESSION_UNKNOWN 0
+#define HEALTH_SESSION_OPEN    1
+#define HEALTH_SESSION_CLOSED  2
+
 string g_wdModuleNames[HEALTH_WD_MODULES] = {"ATR", "ADX", "RSI", "AI", "PYTHON", "CSV", "JSON"};
 ulong  g_wdLastTime[HEALTH_WD_MODULES];
 int    g_wdFailures[HEALTH_WD_MODULES];
@@ -68,6 +75,10 @@ bool   g_wdActive[HEALTH_WD_MODULES];
 // g_wdLastProgress registra avanzo real pos-UpdateDataset (progresso).
 ulong  g_wdLastProgress[HEALTH_WD_MODULES];
 int    g_wdProgressFails[HEALTH_WD_MODULES];
+// 14/11/2026 - P1.3641: iTime(...,0) no instante do ultimo progresso real.
+// O pipeline so avanca quando a vela muda; sem vela nova nao havia nada
+// a fazer, e isso nao e falha.
+datetime g_wdLastBarTime[HEALTH_WD_MODULES];
 
 //==================================================
 // ESTADO
@@ -125,6 +136,7 @@ bool HealthMonitorInit()
       g_wdActive[i]   = true;
       g_wdLastProgress[i]   = 0;
       g_wdProgressFails[i]  = 0;
+      g_wdLastBarTime[i]    = 0;
    }
 
    g_healthStatus      = true;
@@ -261,6 +273,12 @@ void HealthMonitorProgress(string module)
 
    g_wdLastProgress[idx] = GetTickCount64();
    g_wdProgressFails[idx] = 0;
+
+   // 14/11/2026 - P1.3641: guarda a vela em que o progresso aconteceu.
+   // Distingue "parou" de "nao havia vela nova" (mercado fechado).
+   datetime wdBar = iTime(_Symbol, PERIOD_CURRENT, 0);
+   if(wdBar > 0)
+      g_wdLastBarTime[idx] = wdBar;
 }
 
 //==================================================
@@ -384,7 +402,24 @@ bool HealthMonitorCheckHeartbeatModule(int idx)
       // false enquanto iTime(...,0) nao muda, logo no fecho diario o
       // progresso congela por desenho. Os modulos de liveness (ATR/ADX/RSI/
       // AI) ja tinham esta guarda desde a v1.2.80; o ramo de pipeline nao.
-      if(!HealthSymbolSessionOpen())
+      // 14/11/2026 - P1.3641: "nao havia nada a fazer" nao e "parou".
+      // MEDIDO 14/11 01:22-01:23 servidor com a sonda Scripts\XAU_SessionDump:
+      //   XAUUSD -> SAB tem metadados 00:00->00:00 (fechado, guarda disparava)
+      //   EURUSD -> SAB sem metadados e HealthSymbolSessionOpen() devolvia
+      //             TRUE por fail-open, logo a guarda P2.20 nunca disparava
+      //             111 linhas "modulo de pipeline parado" em 25 min,
+      //             todas de pares sem linha de sabado.
+      if(HealthSymbolSessionState() == HEALTH_SESSION_CLOSED)
+        {
+         g_wdProgressFails[idx] = 0;
+         return true;
+        }
+
+      // O criterio decisivo deixa de ser a tabela de sessoes do broker e
+      // passa a ser a vela: UpdateDataset() so avanca quando iTime(...,0)
+      // muda, logo vela igual a do ultimo progresso = SEM_VELA_NOVA.
+      datetime velaAtual = iTime(_Symbol, PERIOD_CURRENT, 0);
+      if(velaAtual > 0 && g_wdLastBarTime[idx] > 0 && velaAtual <= g_wdLastBarTime[idx])
         {
          g_wdProgressFails[idx] = 0;
          return true;
@@ -516,48 +551,71 @@ datetime HealthSessionNow()
    return TimeCurrent();
 }
 
-bool HealthSymbolSessionOpen()
+// 14/11/2026 - P1.3641: estado da sessao em tres valores, medido e nao suposto.
+// A versao anterior devolvia TRUE nos dois casos abaixo e so acertava por
+// casualidade no primeiro:
+//   XAUUSD SAB 00:00->00:00 (com metadados, comprimento zero) -> FECHADO
+//   EURUSD SAB sem metadados                                 -> DESCONHECIDO
+// Era o fail-open do segundo caso que anulava a guarda P2.20 exatamente nos
+// pares sem linha de sabado, que sao a maioria da frota.
+// Terceiro defeito medido no mesmo dia: nos dias uteis o EURUSD declara
+// 00:00->24:00 e o fim chega como 86400; "fim % 86400" colapsava-o em 0 e uma
+// sessao de 24h passava a parecer 00:00->00:00, ou seja FECHADA.
+int HealthSymbolSessionState(string symbol = "")
 {
-   MqlDateTime dt;
+   string sym = (StringLen(symbol) > 0 ? symbol : _Symbol);
 
-   // v1.2.49 (P1.24): TimeCurrent() e a hora do ultimo tick; ao fim de semana
-   // fica em sexta 23:59:59, o que fazia a sessao de sexta parecer ABERTA e
-   // reprovava a saude por "sem tick" precisamente nos dias sem cotacao.
-   // TimeTradeServer() e a hora do servidor estimada no cliente e avanca mesmo
-   // sem ticks. Se nao estiver disponivel (0), mantem-se o criterio antigo.
+   MqlDateTime dt;
    TimeToStruct(HealthSessionNow(), dt);
 
    long agora = (long)dt.hour * 3600 + (long)dt.min * 60 + (long)dt.sec;
+
+   bool temMetadados = false;
 
    for(int i = 0; i < 8; i++)
      {
       datetime ini = 0, fim = 0;
 
-      if(!SymbolInfoSessionQuote(_Symbol, (ENUM_DAY_OF_WEEK)dt.day_of_week, i, ini, fim))
-        {
-         // Sem metadados de sessao: nao presume folga, mantem o criterio antigo.
-         if(i == 0)
-            return true;
+      if(!SymbolInfoSessionQuote(sym, (ENUM_DAY_OF_WEEK)dt.day_of_week, i, ini, fim))
          break;
-        }
 
-      long abre  = (long)ini % 86400;
-      long fecha = (long)fim % 86400;
+      temMetadados = true;
+
+      long abre   = (long)ini % 86400;
+      long fimRaw = (long)fim;
+      long fecha  = fimRaw % 86400;
+
+      // 24:00 chega como 86400 e tem de continuar 24:00, nao virar 00:00.
+      if(fimRaw >= 86400 && fecha == 0)
+         fecha = 86400;
 
       if(fecha < abre)          // sessao que cruza a meia-noite
         {
          if(agora >= abre || agora <= fecha)
-            return true;
+            return HEALTH_SESSION_OPEN;
         }
       else
         {
          if(agora >= abre && agora <= fecha)
-            return true;
+            return HEALTH_SESSION_OPEN;
         }
      }
 
-   return false;
+   if(!temMetadados)
+      return HEALTH_SESSION_UNKNOWN;
+
+   return HEALTH_SESSION_CLOSED;
 }
+
+// Mantida por compatibilidade: TRUE = pode haver mercado (ABERTO ou
+// DESCONHECIDO). Este e o criterio antigo, fail-open, e fica reservado aos
+// modulos de liveness (ATR/ADX/RSI/AI) e ao timeout de tick, para nao
+// silenciar uma falha real de um simbolo com tabela de sessoes incompleta.
+bool HealthSymbolSessionOpen()
+{
+   return (HealthSymbolSessionState() != HEALTH_SESSION_CLOSED);
+}
+
 
 bool HealthMonitorCheck()
 {

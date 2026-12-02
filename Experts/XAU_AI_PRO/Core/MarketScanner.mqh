@@ -50,6 +50,132 @@ void MarkSymbolTraded(string symbol)
    GlobalVariableSet(LastTradeKey(symbol),(double)TimeCurrent());
 }
 
+//==================================================
+// v1.2.253 (30/11/2026) - P1.3701: PORTA DE ABERTURA ATOMICA
+//
+// MEDIDO em 30/11/2026 15:56:54 e 15:57:02 (servidor): DUAS ordens reais
+// USDJPY 0.03 do mesmo MagicNumber, a 8 segundos de distancia. Nao foi log
+// duplicado: foram duas posicoes. A causa e a cadeia de portoes do scanner
+// ser CHECK-THEN-ACT - o latch (AlreadyTradedThisBar) e o intervalo minimo
+// (SymbolTradeCooldownActive) so sao ESCRITOS depois de ExecuteTrade ter
+// sucesso. Duas instancias que avaliem o mesmo simbolo no mesmo instante
+// passam as duas pela leitura e as duas chegam ao OrderSend.
+//
+// Esta porta fecha essa janela: a marcacao passa a ser TENTATIVA antes da
+// execucao, por CAS (GlobalVariableSetOnCondition, que e indivisivel), e o
+// valor guardado e a VELA reclamada. Quem perde o CAS nao executa. Se a
+// execucao falhar, a porta e devolvida para que a tentativa seguinte do
+// mesmo simbolo nao fique presa.
+//
+// O valor 0.0 significa LIVRE; qualquer outro valor e a vela ja reclamada.
+// A chave fica por simbolo e por conta, e sobrevive a recarga - como o
+// latch e o intervalo minimo.
+//==================================================
+#define OPENCLAIM_PREFIX "XAI_PRO_OPENCLAIM_"
+
+string OpenClaimKey(string symbol)
+{
+   return OPENCLAIM_PREFIX + symbol + "_" +
+      IntegerToString((long)AccountInfoInteger(ACCOUNT_LOGIN));
+}
+
+double OpenClaimStamp(datetime barTime)
+{
+   long s = (barTime > 0) ? (long)barTime : (long)TimeCurrent();
+   return (double)s;
+}
+
+bool OpenClaimTake(string symbol, datetime barTime, string &why)
+{
+   why = "";
+
+   // Uma unica instancia por vez no testador: o CAS nao acrescenta nada e a
+   // GlobalVariable em modo testador e a do testador.
+   if(MQLInfoInteger(MQL_TESTER) != 0)
+      return true;
+
+   if(symbol == "")
+     {
+      why = "simbolo vazio";
+      return false;
+     }
+
+   string key  = OpenClaimKey(symbol);
+   double want = OpenClaimStamp(barTime);
+
+   // (1) caminho normal: a chave ja existe livre (0.0).
+   if(GlobalVariableSetOnCondition(key, want, 0.0))
+      return true;
+
+   // (2) primeira utilizacao: SetOnCondition nao cria a variavel. Cria-se em
+   //     LIVRE e tenta-se o CAS outra vez. Os dois lados escrevem o MESMO
+   //     valor (0.0), por isso a escrita nao pode estragar uma reclamacao
+   //     alheia que ja tenha passado.
+   if(!GlobalVariableCheck(key))
+     {
+      GlobalVariableSet(key, 0.0);
+
+      if(GlobalVariableSetOnCondition(key, want, 0.0))
+         return true;
+     }
+
+   // (3) v1.2.254 (30/11/2026) - P1.3702: A RECLAMACAO DA VELA ANTERIOR NAO E
+   //     UM TRINCO PERMANENTE.
+   // LIDO no proprio codigo por DELTA as 16:44: quando ExecuteTrade tem
+   // sucesso, a chave fica com o valor da vela executada e NUNCA volta a 0.0 -
+   // OpenClaimRelease() so e chamada no ramo de falha (linha 965). Na vela
+   // seguinte want > atual: o passo (1) falha (a chave ja nao esta a 0.0), o
+   // passo (2) nao corre (a chave existe) e o valor antigo nunca e >= ao novo
+   // pedido, portanto a resposta era "porta ocupada por outra tentativa" -
+   // para sempre. As GlobalVariables sobrevivem a recarga e ao reinicio do
+   // terminal, logo o simbolo deixava de negociar de forma definitiva depois
+   // do primeiro trade com sucesso.
+   // Esta passagem torna a reclamacao AVANCAVEL e mantem-na atomica: so
+   // avanca quem substituir exactamente a vela ja reclamada (CAS), e o valor
+   // guardado passa a ser a vela NOVA. Quem perde o CAS fica bloqueado como
+   // antes. Nenhuma regra de entrada, risco, lote, alvo ou stop muda - muda
+   // apenas QUEM e QUANDO pode reclamar a vela.
+   if(GlobalVariableCheck(key))
+     {
+      double velha = GlobalVariableGet(key);
+
+      if(velha > 0.0 && want > velha &&
+         GlobalVariableSetOnCondition(key, want, velha))
+         return true;
+     }
+
+   double atual = 0.0;
+
+   if(GlobalVariableCheck(key))
+      atual = GlobalVariableGet(key);
+
+   if(atual > 0.0 && atual >= want)
+      why = "porta tomada | vela=" + TimeToString((datetime)((long)atual), TIME_DATE|TIME_MINUTES);
+   else
+      why = "porta ocupada por outra tentativa";
+
+   return false;
+}
+
+void OpenClaimRelease(string symbol, datetime barTime)
+{
+   if(MQLInfoInteger(MQL_TESTER) != 0 || symbol == "")
+      return;
+
+   string key  = OpenClaimKey(symbol);
+   double want = OpenClaimStamp(barTime);
+
+   if(!GlobalVariableCheck(key))
+      return;
+
+   // So devolve se a reclamacao ainda for DESTA tentativa. Se outra instancia
+   // ja tomou a porta para outra vela, nao se toca.
+   if(GlobalVariableGet(key) != want)
+      return;
+
+   GlobalVariableSet(key, 0.0);
+}
+
 bool SymbolTradeCooldownActive(string symbol,int &restante)
 {
    restante=0;
@@ -835,6 +961,24 @@ void ProcessSymbol(string symbol)
    // EXECUTION
    //================================================
 
+   // v1.2.253 (30/11/2026) - P1.3701: reclamar a vela ANTES de executar.
+   // Ver OpenClaimTake() no topo deste ficheiro: e esta marcacao previa que
+   // impede duas instancias de chegarem as duas ao OrderSend.
+   string claimWhy = "";
+
+   if(
+      !OpenClaimTake(
+         symbol,
+         signalBar,
+         claimWhy
+      )
+   )
+   {
+      ScanBlock(SCAN_JA_NEGOCIADO, symbol, " | " + claimWhy);
+
+      return;
+   }
+
    if(
       !ExecuteTrade(
          symbol,
@@ -842,6 +986,9 @@ void ProcessSymbol(string symbol)
       )
    )
    {
+      // Execucao falhou: a vela volta a ficar livre para a proxima tentativa.
+      OpenClaimRelease(symbol, signalBar);
+
       ScanBlock(SCAN_EXEC_FAIL, symbol, " | Signal=" + IntegerToString(signal));
 
       return;

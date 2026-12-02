@@ -235,6 +235,64 @@ bool SymbolAlreadyActive(string symbol)
    return false;
 }
 
+//--------------------------------------------------
+// v1.2.252: le a lista de simbolos do ficheiro de universo, se existir.
+// Devolve true e preenche `lista` (separada por virgulas) quando o ficheiro
+// existe e tem pelo menos um simbolo; false mantem o comportamento anterior
+// (input Symbols). Falha em silencio: um ficheiro ilegivel nao pode impedir
+// o EA de arrancar, e o [SYMS] publica sempre de onde veio o universo.
+//--------------------------------------------------
+string s_universoFicheiro = "";
+
+bool UniverseDoFicheiro(string &lista)
+{
+   lista = "";
+
+   if(SymbolsFile == "")
+      return false;
+
+   int h = FileOpen(SymbolsFile, FILE_READ | FILE_TXT | FILE_ANSI | FILE_SHARE_READ);
+
+   if(h == INVALID_HANDLE)
+      return false;
+
+   while(!FileIsEnding(h))
+   {
+      string linha = FileReadString(h);
+
+      StringTrimLeft(linha);
+      StringTrimRight(linha);
+
+      if(linha == "")
+         continue;
+
+      ushort primeiro = StringGetCharacter(linha, 0);
+
+      if(primeiro == '#' || primeiro == ';')
+         continue;
+
+      int corte = StringFind(linha, "#");
+
+      if(corte > 0)
+      {
+         linha = StringSubstr(linha, 0, corte);
+         StringTrimRight(linha);
+      }
+
+      if(linha == "")
+         continue;
+
+      if(lista != "")
+         lista += ",";
+
+      lista += linha;
+   }
+
+   FileClose(h);
+
+   return(lista != "");
+}
+
 bool InitSymbolManager()
 {
    ArrayResize(ActiveSymbols, 0);
@@ -267,8 +325,22 @@ bool InitSymbolManager()
       return true;
    }
 
+   // v1.2.252: a lista base pode vir do FICHEIRO de universo. O ficheiro
+   // ganha a input porque e o unico caminho que nao custa a permissao por
+   // grafico: muda-se o ficheiro e o OnTimer recarrega ActiveSymbols.
+   string listaBase        = Symbols;
+   string listaFicheiro    = "";
+   bool   universoFicheiro = false;
+
+   if(UniverseDoFicheiro(listaFicheiro))
+     {
+      listaBase          = listaFicheiro;
+      universoFicheiro   = true;
+      s_universoFicheiro = listaFicheiro;
+     }
+
    string temp[];
-   int count = StringSplit(Symbols, ',', temp);
+   int count = StringSplit(listaBase, ',', temp);
 
    if(count <= 0)
    {
@@ -427,7 +499,7 @@ bool InitSymbolManager()
    }
 
    if(LogInicioDetalhe()) Print("[SYMS] configurados=", count, " | ativos=", ArraySize(ActiveSymbols),
-         " | marketwatch=", totalMW, " | grafico=", _Symbol,
+         " | marketwatch=", totalMW, " | fonte=", (universoFicheiro ? ("ficheiro:" + SymbolsFile) : "input:Symbols"), " | grafico=", _Symbol,
          (duplicados != "" ? (" | duplicados=" + duplicados) : ""),
          " | ", listaAtivos, " | mwAdicionados=", mwAdicionados);
 
@@ -503,6 +575,51 @@ bool UpdateSymbolManager()
    }
 
    return !SymbolsPending;
+}
+
+//==================================================
+// RECARGA A QUENTE DO UNIVERSO (v1.2.252)
+// Chamado no OnTimer. Se o ficheiro de universo mudou, reconstroi
+// ActiveSymbols SEM reanexar o EA - e por isso sem tocar no bit
+// MQL_TRADE_ALLOWED do grafico.
+//==================================================
+
+bool SymbolManagerHotReload()
+{
+   if(SymbolsFile == "")
+      return false;
+
+   static datetime s_proximaLeitura = 0;
+   datetime agora = TimeLocal();
+
+   if(s_proximaLeitura != 0 && agora < s_proximaLeitura)
+      return false;
+
+   s_proximaLeitura = agora + 60;
+
+   string lista = "";
+
+   if(!UniverseDoFicheiro(lista))
+      return false;
+
+   if(lista == s_universoFicheiro)
+      return false;
+
+   int antes = ArraySize(ActiveSymbols);
+
+   SymbolsPending = false;
+   InitSymbolManager();
+
+   if(lista != s_universoFicheiro)
+     {
+      Print("[SYMS] RECARGA | ficheiro=", SymbolsFile, " | leitura=", lista,
+            " | universo NAO aplicado | ativos=", ArraySize(ActiveSymbols));
+      return false;
+     }
+
+   Print("[SYMS] RECARGA | ficheiro=", SymbolsFile, " | antes=", antes,
+         " | agora=", ArraySize(ActiveSymbols), " | ", lista);
+   return true;
 }
 
 //==================================================

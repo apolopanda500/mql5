@@ -88,8 +88,36 @@ int CountPositions()
 // real do dono dobrava — e o stop de uma nao protege a outra.
 // Aqui a posicao "de fora" passa a ser vista.
 //==================================================
+// v1.2.248 (30/11/2026) - D-227: A GUARDA DEIXA DE SER TUDO OU NADA.
+//
+// MEDIDO a 30/11/2026 entre as 09:52 e as 10:04, build v1.2.247, conta
+// 113568614: 13 linhas
+//   [POSITION GUARD] XAUUSD | posicao MANUAL aberta no mesmo simbolo |
+//   nova entrada recusada | dir_manual=1
+// uma a cada ~60 s, emitidas pela instancia dona do ciclo do pipeline (o
+// grafico USDCAD): o guard olha o SIMBOLO do sinal e a posicao manual do dono
+// (ticket 11649400325, XAUUSD buy 0.05, sem magic) esta nesse simbolo. O guard
+// fazia o que prometia - e o dono pediu para nao fechar a posicao - mas
+// bloqueava XAUUSD para sempre em QUALQUER direcao e repetia a linha de minuto
+// a minuto sem dizer nada de novo.
+//
+// A intencao escrita acima e outra: impedir que o EA DOBRE a exposicao do dono
+// no mesmo simbolo. Dobrar exposicao acontece na MESMA direcao (duas entradas
+// no mesmo sentido); na direcao OPOSTA o EA estaria a abrir cobertura contra a
+// posicao manual - duas posicoes, um stop so, o caso realmente perigoso.
+// ManualGuardMode torna a escolha explicita e o default passa a
+// MANUAL_GUARD_OPPOSITE: a direcao oposta continua recusada, a mesma direcao
+// e permitida, e o XAUUSD deixa de ser um bloqueio eterno sem informacao.
+enum ENUM_MANUAL_GUARD_MODE
+  {
+   MANUAL_GUARD_BLOCK_ALL = 0,   // Qualquer posicao de fora no simbolo bloqueia
+   MANUAL_GUARD_OPPOSITE  = 1,   // So a direcao OPOSTA a posicao de fora bloqueia
+   MANUAL_GUARD_OFF       = 2    // Guarda desligada
+  };
+
 input bool EnableManualExposureGuard    = true;   // Nao abrir em simbolo com posicao manual aberta
-input bool ManualGuardAllowSameDirection = false;  // true = so bloqueia a direcao OPOSTA
+input ENUM_MANUAL_GUARD_MODE ManualGuardMode = MANUAL_GUARD_OPPOSITE;  // Ver nota D-227
+input bool ManualGuardAllowSameDirection = true;  // OBSOLETA (nao lida): ver ManualGuardMode
 
 int ForeignPositionDirection(string symbol)
 {
@@ -137,10 +165,22 @@ int ManualGuardState(string symbol,int sinal)
    if(direcao==0)
       return 0;
 
-   if(ManualGuardAllowSameDirection && sinal!=0)
-      return(direcao==sinal ? 1 : -1);
+   if(ManualGuardMode == MANUAL_GUARD_BLOCK_ALL)
+      return -1;
 
-   return -1;   // guarda ligada: qualquer posicao de fora bloqueia
+   if(ManualGuardMode == MANUAL_GUARD_OFF)
+      return 0;
+
+   // MANUAL_GUARD_OPPOSITE (default). sinal==0 = direcao ainda desconhecida:
+   // o pre-filtro do MarketScanner pergunta antes de existir sinal, e recusar
+   // sem saber a direcao e o mesmo que bloquear tudo com outro nome.
+   if(sinal == 0)
+      return 0;
+
+   if(direcao == sinal)
+      return 1;
+
+   return -1;   // v1.2.248: direcao OPOSTA a posicao de fora -> recusa
 }
 
 //==================================================
@@ -271,25 +311,27 @@ bool ExposicaoDentroDoTeto(const string symbol)
    return(false);
 }
 
-bool CanOpenPosition(string symbol)
+bool CanOpenPosition(string symbol,int sinal=0)
 {
    if(HasPosition(symbol))
       return false;
 
    // guarda de exposicao manual: posicao de fora no mesmo simbolo
-   if(ManualGuardState(symbol,0)<0)
+   if(ManualGuardState(symbol,sinal)<0)
    {
       static datetime g_lastManualGuardPrint=0;
       datetime agoraGuard=TimeCurrent();
 
-      if(agoraGuard-g_lastManualGuardPrint>=60)
+      if(agoraGuard-g_lastManualGuardPrint>=300)
       {
          g_lastManualGuardPrint=agoraGuard;
 
          Print("[POSITION GUARD] ",symbol,
-               " | posicao MANUAL aberta no mesmo simbolo | nova entrada recusada",
+               " | posicao MANUAL aberta no mesmo simbolo | entrada na direcao OPOSTA recusada",
                " | dir_manual=",IntegerToString(ForeignPositionDirection(symbol)),
-               " | desligue EnableManualExposureGuard para ignorar");
+               " | sinal=",IntegerToString(sinal),
+               " | modo=",IntegerToString((int)ManualGuardMode),
+               " | 0=bloqueia tudo, 1=so a oposta (default), 2=desligada");
       }
 
       return false;
@@ -374,7 +416,9 @@ bool CloseSymbolPosition(string symbol)
 
 void TrailingStopATR(string symbol, ulong ticket)
 {
-   if(!EnableTrailingATR)
+   // v1.2.221 (23/11/2026) - P1.3653: o trailing ATR tambem obedece ao degrau.
+   // Bancas PEQUENA nao tem stop a subir; so a MEDIA e a GRANDE.
+   if(!EnableTrailingATR || !GrowthProtectStopEnabled())
       return;
 
    if(!PositionSelectByTicket(ticket))
@@ -698,11 +742,70 @@ double StoplessEmergencyDistance(string symbol, double point)
    return(umR * mult);
 }
 
+//==================================================
+// TECTO DE PERDA DO VIGIA SEM STOP (v1.2.256)
+//==================================================
+// MEDIDO em 01/12/2026, antes de escrever esta linha: o vigia disparou na
+// XAUUSD a 668 pts (668 x 0,01 x 0,01 lote = 6,68 USD) e a posicao fechou a
+// 737 pts (7,37 USD), contra um tecto declarado de 7,00 USD. E o vigia nao
+// consultava MaxRiskPerTradeUsd em lado nenhum: a distancia de emergencia e
+// um numero de ATR (1,2 x ATR), nao um numero de dinheiro. Sempre que
+// 1,2 x ATR x lote minimo passa do tecto, a perda excede-o POR CONSTRUCAO -
+// nao e derrapagem, e aritmetica.
+//
+// Esta funcao devolve quantos PONTOS o orcamento permite perder para este
+// volume, ja com reserva para o custo de sair a mercado (a distancia acima
+// foi medida COM o custo dentro: 69 pts entre o gatilho e o fecho).
+//   0.0 = sem tecto aplicavel (orcamento desligado ou ficha do simbolo sem
+//         tick_value/tick_size) -> nao aperta nada e o vigia fica como estava.
+// A conversao usa a ficha do PROPRIO simbolo: o mesmo numero de pontos vale
+// coisas diferentes em pares, ouro e indices, e um valor fixo estaria errado
+// em 12 dos 13 graficos.
+#define STOPLESS_CAP_SPREAD_MULT 1.5   // folga sobre o spread corrente
+double StoplessRiskCapPoints(string symbol, double point, double volume)
+  {
+   if(MaxRiskPerTradeUsd <= 0.0 || point <= 0.0 || volume <= 0.0)
+      return(0.0);
+
+   double tickSize  = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tickValue = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
+
+   if(tickSize <= 0.0 || tickValue <= 0.0)
+      return(0.0);
+
+   double usdPorPonto = tickValue * (point / tickSize) * volume;
+
+   if(usdPorPonto <= 0.0)
+      return(0.0);
+
+   double spreadPts = 0.0;
+   double ask = SymbolInfoDouble(symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(symbol, SYMBOL_BID);
+
+   if(ask > 0.0 && bid > 0.0 && ask > bid)
+      spreadPts = (ask - bid) / point;
+
+   double reservaUsd = spreadPts * usdPorPonto * STOPLESS_CAP_SPREAD_MULT;
+   double orcamento  = MaxRiskPerTradeUsd - reservaUsd;
+
+   if(orcamento <= 0.0)
+      return(1.0);   // nem o custo de sair cabe: fecha ao primeiro tick
+
+   return(orcamento / usdPorPonto);
+  }
+
 void CheckStoplessEmergency()
 {
-   if(!EnableStoplessEntry)
-      return;
-
+   // v1.2.257 (P1b-7): a guarda de entrada saiu daqui. Com
+   // EnableStoplessEntry=false o vigia ficava DESLIGADO por inteiro -- e a
+   // distancia de emergencia NAO e zero nesse estado: usa
+   // RealGuardStoplessEmergencyRMult() (piso 1.5) x max(0.8*ATR, 30 pts).
+   // EnableStoplessEntry governa a ENTRADA sem SL; este vigia governa a
+   // EXISTENCIA de uma posicao sem SL -- sao perguntas diferentes e a
+   // segunda e de proteccao, nao de estrategia. A decisao passa a ser POR
+   // POSICAO: quem ja tem SL cai no continue de POSITION_SL > 0.0 logo
+   // abaixo, quem nao tem e fechado ao limite. O tecto StoplessRiskCapPoints
+   // (v1.2.256) mantem-se: aperta so, nunca afrouxa.
    for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
       ulong ticket = PositionGetTicket(i);
@@ -743,7 +846,18 @@ void CheckStoplessEmergency()
                      ? (open - price) / point
                      : (price - open) / point;
 
+      double volume = PositionGetDouble(POSITION_VOLUME);
       double limite = StoplessEmergencyDistance(symbol, point);
+
+      // v1.2.256: o limite passa a ser o MENOR entre a distancia de ATR e o
+      // que o orcamento MaxRiskPerTradeUsd permite para ESTE volume. Aperta
+      // so; nunca afrouxa. Sem ficha de simbolo utilizavel devolve 0.0 e o
+      // vigia fica exactamente como estava.
+      double tectoPts = StoplessRiskCapPoints(symbol, point, volume);
+      bool   apertado = (tectoPts > 0.0 && limite > tectoPts);
+
+      if(apertado)
+         limite = tectoPts;
 
       if(limite <= 0.0 || perda < limite)
          continue;
@@ -754,7 +868,8 @@ void CheckStoplessEmergency()
          Print("[SEM STOP] VIGIA FECHOU #", ticket, " | ", symbol,
                " | perda ", DoubleToString(perda, 0), " pts >= ",
                DoubleToString(limite, 0),
-               ((StoplessEmergencyPoints > 0) ? " (fixo)" : " (auto R)"));
+               ((StoplessEmergencyPoints > 0) ? " (fixo)" : " (auto R)"),
+               (apertado ? " | TECTO MaxRiskPerTradeUsd" : ""));
       else
          Print("[SEM STOP] VIGIA FALHOU #", ticket, " | ", symbol,
                " | erro ", GetLastError());
