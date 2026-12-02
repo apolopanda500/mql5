@@ -60,7 +60,9 @@ param(
   [string]$Motivo = '',
   [switch]$Simular,
   [switch]$ExigirFresco,
-  [int]$MaxIdadeMin = 10
+  [string]$Agente = '',
+  [int]$MaxIdadeMin = 10,
+  [string]$PerfilCharts = 'XAI_DELTA_7USD'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -78,10 +80,10 @@ $permData = Join-Path $Root 'Files\Data'
 # GOOGL, MSFT, XRP, BNB...). As sondas `permission_state_*.csv` das contas
 # que ja sairam continuam no mesmo `Files\Data`. A frota que o forward mede
 # e a do PERFIL (os `.chr` da conta ativa).
-$perfilCharts = Join-Path $Root 'Profiles\Charts\XAU_AI_PRO_15CHARTS_Q071'
+$perfilChartsDir = Join-Path $Root ('Profiles\Charts\' + $PerfilCharts)
 $simbolosPerfil = @()
-if (Test-Path -LiteralPath $perfilCharts) {
-  foreach ($cf in @(Get-ChildItem -LiteralPath $perfilCharts -Filter '*.chr' -ErrorAction SilentlyContinue)) {
+if (Test-Path -LiteralPath $perfilChartsDir) {
+  foreach ($cf in @(Get-ChildItem -LiteralPath $perfilChartsDir -Filter '*.chr' -ErrorAction SilentlyContinue)) {
     try {
       $tt = [System.IO.File]::ReadAllText($cf.FullName, [System.Text.Encoding]::Unicode)
       $mm = [regex]::Match($tt, '(?m)^symbol=(\S+)')
@@ -90,6 +92,21 @@ if (Test-Path -LiteralPath $perfilCharts) {
   }
 }
 $simbolosPerfil = @($simbolosPerfil | Sort-Object -Unique)
+# P1.3642 (01/12/2026, ALFA). O perfil por omissao era 'XAU_AI_PRO_FWD_15CH_ALFA',
+# que JA NAO EXISTE em Profiles\Charts. MEDIDO em 30/11/2026 21:15: os perfis em
+# disco sao Default, XAI_ALFA_R6, XAI_D226, XAI_DELTA_7USD, XAI_FROTA13,
+# XAI_PROBE_BIT e XAI_TMP_D226. Com o perfil ausente $simbolosPerfil ficava
+# VAZIO: a declaracao media entao a UNIAO de todas as sondas do disco (contas
+# que ja sairam incluido) e gravava frota_simbolos=[] e versao_em_memoria 0/0
+# sem falhar - a mesma classe de silencio do D-168, aplicada ao proprio dossier.
+# Correcao em dois passos: (a) o default passa a ser o PERFIL VIVO; (b) frota
+# vazia deixa de ser declaravel - BLOQUEIA, porque um dossier sem simbolos
+# nao descreve frota nenhuma.
+if ($simbolosPerfil.Count -eq 0) {
+  Write-Host ("ERRO: perfil '{0}' ausente ou sem .chr em {1}" -f $PerfilCharts, $perfilChartsDir) -ForegroundColor Red
+  Write-Host "Sem a frota do perfil vivo a declaracao mediria o disco inteiro. Nada foi escrito." -ForegroundColor Red
+  exit 1
+}
 $decl     = Join-Path $fwdDir 'DECLARADO.json'
 $logDir   = Join-Path $Root 'Logs'
 
@@ -191,6 +208,21 @@ function Get-ImpressaoInputs([string]$ChartsDir) {
     'MaxOpenPositions','MaxTradesPerDay','EnableExposureCap','MaxExposurePercent',
     'MaxTotalRiskPercent','EnableDailyProfitTarget','DailyProfitStopTrading',
     'DailyProfitSlowPercent',
+    # 11/11/2026 - A META DIARIA ESTAVA FORA DA IMPRESSAO DIGITAL.
+    # Medido: a meta efetiva e MIN(MAX(DailyProfitTargetUsd, BalancePct% do saldo),
+    # DailyProfitTargetMaxUsd). Sem estas tres chaves a declaracao aprovava uma
+    # frota com meta diferente da declarada (mesma classe do P1.3604).
+    'DailyProfitTargetUsd','DailyProfitTargetBalancePct','DailyProfitTargetMaxUsd',
+    # 11/11/2026 - A REGUA DE RISCO ESTAVA FORA DA IMPRESSAO DIGITAL.
+    # RiskPerTradePercent (0.50% do saldo = 63.32 USD nesta conta) e' o
+    # numero que dimensiona o lote; MaxTotalRiskOpenUsd foi o parametro do
+    # defeito do 10x (era 60.0 de envelope) e MaxRiskPerTradeUsd (era 8.0) e'
+    # o tecto absoluto por operacao. Nenhum dos tres entrava no hash: mudar
+    # a regua de risco NAO mexia no inputs_sha256 - a mesma classe de ponto
+    # cego do P1.3604. MEDIDOS presentes no bloco <inputs> do chart01.chr
+    # (RiskPerTradePercent=0.5, MaxTotalRiskOpenUsd=0.0, MaxRiskPerTradeUsd=0.0,
+    # MaxRiskPerTradePercentCap=3.0) antes de entrarem aqui.
+    'RiskPerTradePercent','MaxTotalRiskOpenUsd','MaxRiskPerTradeUsd','MaxRiskPerTradePercentCap',
     # 11/11/2026 - O GUARDA DE CONTA REAL ESTAVA FORA DA IMPRESSAO DIGITAL.
     # EnableRealAccountGuard + BlockRealAccounts decidem se esta janela pode
     # abrir UMA entrada numa conta real (RealGuardAccountBlocked recusa no topo
@@ -264,6 +296,25 @@ function Get-CotacaoMorta([string]$LogDir) {
 if (-not (Test-Path -LiteralPath $ex5)) { Write-Host "ERRO: sem binario em $ex5" -ForegroundColor Red; exit 1 }
 $info = Get-Item -LiteralPath $ex5
 $md5  = Get-MD5 $ex5
+# BUILD DECLARADO E REPRODUZIVEL (Q-179 opcao B -> D-186, 16/11/2026).
+# O MetaEditor build 6320 NAO e deterministico: dois compiles limpos do mesmo
+# fonte congelado dao .ex5 com MD5 e tamanho diferentes (o 1o byte que difere
+# e' sempre o offset 32, cabecalho). Logo "build declarado e reproduzivel" NAO
+# pode significar "recompilar devolve o mesmo MD5". Significa:
+#   (a) a FONTE e' identificada por SHA256 - e' isso que se congelou;
+#   (b) o BINARIO e' fixado por MD5 + tamanho + mtime - e' isso que correu;
+#   (c) nao se recompila dentro da janela: um compile e' um EVENTO que exige
+#       autor + ordem no canal e re-declaracao com o MD5 novo.
+$fonte     = Join-Path $Root 'Experts\XAU_AI_PRO\XAU_AI_PRO.mq5'
+$fonteInfo = $null
+$fonteSha  = ''
+if (Test-Path -LiteralPath $fonte) {
+  $fonteInfo = Get-Item -LiteralPath $fonte
+  $fonteSha  = (Get-FileHash -LiteralPath $fonte -Algorithm SHA256).Hash
+  Write-Host ("fonte congelada  : {0} B | {1} | {2}" -f $fonteInfo.Length, $fonteSha, $fonteInfo.LastWriteTime.ToString('dd/MM/yyyy HH:mm:ss'))
+} else {
+  Write-Host ("AVISO: sem fonte em {0} - a declaracao fica sem pin de fonte" -f $fonte) -ForegroundColor Yellow
+}
 $versao = ''
 $vm = Join-Path $Root 'Experts\XAU_AI_PRO\Enterprise\VersionManager.mqh'
 if (Test-Path -LiteralPath $vm) {
@@ -391,7 +442,7 @@ $naoCorrem = @(); $semStart = @()
 # GOOGL, MSFT, XRP, BNB...). As sondas `permission_state_*.csv` das contas
 # que ja sairam continuam no mesmo `Files\Data`. A frota que o forward mede
 # e a do PERFIL (os `.chr` da conta ativa).
-$perfilCharts = Join-Path $Root 'Profiles\Charts\XAU_AI_PRO_15CHARTS_Q071'
+$perfilChartsDir = Join-Path $Root ('Profiles\Charts\' + $PerfilCharts)
 $simbolosAlvo = @($simbolosPerfil)
 
 # A versao em memoria e' propriedade da FROTA, nao so' dos graficos com o bit: com a frota inteira a 0
@@ -425,7 +476,7 @@ $offset = Get-OffsetServidor $Root
 $serverNow = $agora.AddHours($offset)
 Write-Host ("hora do servidor  : {0} (local {1} + {2} h, desvio MEDIDO)" -f $serverNow.ToString('dd/MM/yyyy HH:mm'), $agora.ToString('dd/MM/yyyy HH:mm'), $offset)
 
-$chartsDir = Join-Path $Root 'Profiles\Charts\XAU_AI_PRO_15CHARTS_Q071'
+$chartsDir = Join-Path $Root ('Profiles\Charts\' + $PerfilCharts)
 $inputs = Get-ImpressaoInputs $chartsDir
 Write-Host ("inputs (chart01) : {0}" -f $inputs.sha256)
 foreach ($k in @('MinAIConfidence','AIUnavailableConfidenceCap','EnableStoplessEntry','AllowTradeWithoutAI','MaxDrawdownPercent','RiskPercent')) {
@@ -471,6 +522,7 @@ if (Test-Path -LiteralPath $decl) {
 $historico += [ordered]@{
   quando            = $agora.ToString('dd/MM/yyyy HH:mm:ss')
   md5               = $md5
+  fonte_sha256      = $fonteSha
   inputs_sha256     = $inputs.sha256
   governanca_sha256 = $gov.sha256
   frota_ligada      = $ligados
@@ -487,24 +539,27 @@ try {
   $ini = [datetime]::ParseExact($so, 'dd/MM/yyyy HH:mm', $null)
   $janelaFim = $ini.AddDays(30).ToString('dd/MM/yyyy HH:mm') + ' (servidor)'
 } catch { $janelaFim = 'n/d' }
-$decisaoAncora = 'DONO, 10/11/2026 18:08 local: a janela conta a partir de hoje. Dia 1 = 10/11/2026; 30 dias ate ' + $janelaFim
+$decisaoAncora = 'Ancora ' + $so + ' (hora do SERVIDOR), 30 dias ate ' + $janelaFim + '. Texto DERIVADO da ancora medida, nao data fixa (P1.3650). Re-ancoragem ratificada pelo DONO em 16/11/2026 17:05 local. Declarado por ' + $(if ($Agente -ne '') { $Agente } else { 'NAO-INFORMADO' }) + '.'
 
 $declObj = [ordered]@{
   versao                  = $versaoDeclarada
   md5                     = $md5
   ex5_bytes               = $info.Length
   ex5_mtime               = $info.LastWriteTime.ToString('dd/MM/yyyy HH:mm:ss')
+  fonte_sha256            = $fonteSha
+  fonte_bytes             = $(if ($fonteInfo -ne $null) { $fonteInfo.Length } else { 0 })
+  fonte_mtime             = $(if ($fonteInfo -ne $null) { $fonteInfo.LastWriteTime.ToString('dd/MM/yyyy HH:mm:ss') } else { '' })
   governanca_sha256       = $gov.sha256
   governanca_modelos      = $gov.n
   inputs_sha256           = $inputs.sha256
   inputs                  = $inputs.campos
   offset_servidor_h       = $offset
-  declarado_por           = 'CMD'
+  declarado_por           = $(if ($Agente -ne '') { $Agente } else { 'NAO-INFORMADO' })
   declarado_em            = $agora.ToString('dd/MM/yyyy HH:mm')
-  frota_ligada_no_declaro = $ligados
+  frota_ligada_no_declarado = $ligados
   janela_inicio_servidor  = $janelaServidor
   janela_inicio_local     = $janelaLocal
-  janela_congelada        = $jaDeclarado
+  janela_congelada        = $true   # D-186/P1.3652: qualquer declaracao abre janela congelada
   janela_fim              = $janelaFim
   decisao_ancora          = $decisaoAncora
   historico_declaracoes   = $historico
@@ -516,14 +571,15 @@ $declObj = [ordered]@{
   conta                   = $contaMemoria
   janela_dias             = 30
   criterios               = [ordered]@{ pf_min = 1.2; dd_max_pct = 8.0; trades_min = 30; violacoes_risco_max = 0 }
-  regra                   = 'D-139/D-141 (MD5) + D-162 (governanca) + D-168 (frota) + P1.3592 (memoria): o binario, os modelos, a frota da permissao E a versao em memoria entram na declaracao. Qualquer um deles mudar durante a janela e um evento registado.'
+  regra                   = 'D-139/D-141 (MD5) + D-162 (governanca) + D-168 (frota) + P1.3592 (memoria) + D-186 (build declarado: fonte por SHA256, binario fixado, proibido recompilar dentro da janela): o binario, os modelos, a frota da permissao E a versao em memoria entram na declaracao. Qualquer um deles mudar durante a janela e um evento registado.'
   notas                   = @(
     "Declarado por script: o MD5 e lido do disco, nao escrito a mao.",
-    "Frota no momento da declaracao: $ligados/$ficheiros ficheiros de sensor com bit de negociacao (sensor: permission_state_*.csv do proprio EA). Desses, $($ligados - $semFresco) tem tick recente; os restantes $semFresco sao sensores de simbolos que ja nao estao na frota (ficam no disco e contam como LIGADO por desenho, P1.3593). A frota VIVA medida e' $($ligados - $semFresco) simbolo(s), nao $ligados.",
+    "Frota no momento da declaracao: $ligados/$ficheiros ficheiros de sensor com bit de negociacao (sensor: permission_state_*.csv do proprio EA)." + $(if ($semFresco -gt 0) { " Desses, $($ligados - $semFresco) tem tick recente; os restantes $semFresco sao sensores de simbolos que ja nao estao na frota (ficam no disco e contam como LIGADO por desenho, P1.3593). A frota VIVA medida e $($ligados - $semFresco) simbolo(s), nao $ligados." } else { " Todos os $ficheiros ficheiros medidos tem tick recente: a frota viva e a frota declarada coincidem ($ficheiros simbolos)." }),
     "Versao em memoria: $corremNovos/$($simbolosAlvo.Count) simbolos com [START] $versaoDeclarada no journal.",
     "Sensor sem leitura recente (contados como LIGADO): $semFresco. NAO e o mesmo que cotacao morta.",
     ("Cotacao morta na ultima varredura do EA: {0} simbolo(s) {1} - lido do [DIAGSCAN] do EA ({2})." -f $cotMorta.qtd, ($cotMorta.lista -join ", "), $cotMorta.quando),
     "A sonda de script (permission_probe_*.csv) NAO serve como sensor da frota: num script o bit devolve a permissao do terminal (medido 10/11 12:53 vs 12:56, USDCZK).",
+    "Build declarado e reproduzivel (D-186): fonte $fonteSha (SHA256, $($fonteInfo.Length) B) + binario $md5 fixado por MD5+tamanho+mtime. O MetaEditor 6320 nao e deterministico, portanto a reprodutibilidade vem do PIN e nao do compile: recompilar dentro da janela passa a ser um evento que exige autor + ordem no canal e re-declaracao com o MD5 novo.",
     "Rollback: reescrever este ficheiro com o binario anterior (git checkout de EQUIPE/FORWARD/DECLARADO.json)."
   )
 }

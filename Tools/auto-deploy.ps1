@@ -226,7 +226,7 @@ Write-Host '  O EA ficou compilado, mas os 15 graficos continuam a correr a buil
 Write-Host '  ANTERIOR em memoria. Compilar nao reanexa. Executar, por esta ordem:'
 Write-Host ''
 Write-Host '    1) metatrader5__profile_apply  profile_name=Default'
-Write-Host '    2) metatrader5__profile_apply  profile_name=XAI_P216_LIVE'
+Write-Host '    2) metatrader5__profile_apply  profile_name=XAU_AI_PRO_15CHARTS_Q071'
 Write-Host '    3) metatrader5__get_expert_journal  filter=[START]'
 Write-Host ('       esperado: [START] XAU_AI_PRO v' + $hdrVer + ' | conta=... | saldo=...') -ForegroundColor Gray
 Write-Host '    4) metatrader5__get_expert_journal  filter=PRICE=0.00000   (tem de dar 0 registos)'

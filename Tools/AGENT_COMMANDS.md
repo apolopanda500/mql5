@@ -313,3 +313,68 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\Micro\AppData\Roam
 ```
 
 Depois: `get_expert_journal filter=STATUS` para saber se o EA está operando.
+
+
+## Regras de processo que custaram caro (P1.3587 / P1.3593 / P1.3598)
+
+- **Mais de duas substituicoes no mesmo ficheiro** vao por script idempotente
+  com prova pos-escrita. O modelo e `Files\Temp\pend_append_1948.ps1`: le,
+  verifica um marcador, escreve e volta a medir tamanho, terminador e marcador.
+  Replaces encadeados sem verificacao deixam ficheiros a meio.
+- **PowerShell inline longo dentro de `cmd`** parte com `'$' nao reconhecido
+  como um comando interno`. Escrever um `.ps1` em `Files\Temp` e correr por
+  `-File`. O mesmo vale para here-strings: usar `@'...'@` (literal) quando o
+  texto tem `$`, senao o PowerShell interpola e corrompe o que escreve.
+- **Prova de deploy e MD5 + bytes + mtime + `[START]` no jornal do EA**, nunca
+  leitura de dentro do `.ex5`: a string de versao nao e legivel no binario.
+- **Todo alarme precisa de prova negativa.** O alarme da frota tem o gancho
+  `-FrotaSimulada N` em `Tools\pulso-forward.ps1`; sem disparar uma vez, nao se
+  sabe se o alarme funciona. Um alarme que nunca disparou nao e um alarme.
+- **`[RESUMO] master=` escreve sempre com sinal** (`dia fechado: +0.00 de ...`).
+  Regex `-?[0-9.]+` perde todos os valores positivos em silencio, sem erro e
+  sem aviso: a origem do numero muda e o valor fica velho. Corrigido em
+  12/11/2026 no `forward-gate.ps1` (classe `[+-]?[0-9.]+`).
+- **O `Ticket` de `TRADE_CLOSE` e o DEAL e o EA reemite o mesmo deal.** Contar
+  linhas do stream inflaciona o resultado (medido: 18 linhas = 14 deals, 159.85
+  contra 117.33 USD). Deduplicar por ticket e provar contra a conta.
+- **Estado e alarmes do forward:** `EQUIPE\_SYNC\ALERTA_FROTA.md` (estado actual
+  da frota) e `EQUIPE\_SYNC\ALERTAS.log` (so muda de estado); a medicao do dia
+  esta em `EQUIPE\FORWARD\FORWARD.md` e o detalhe em `ultima_medicao.log`.
+## 10. Ciclo de periodo e regra do profile_apply duplo (medido 01/12/2026)
+
+Marcador: DELTA_1458_SECAO10
+
+### 10.1 O que cada coisa faz (nao confundir)
+
+| Mecanismo | Recarrega o binario? | Para que serve |
+|---|---|---|
+| ciclo de periodo (M5 -> M15 -> M5 em cada grafico) | **NAO** | forcar o grafico a reler dados/indicadores e redesenhar |
+| `profile_apply` de outro perfil e volta ao alvo | **SIM** (1 `[START]` por grafico) | por o binario em memoria em todos os graficos |
+| `profile_add` (snapshot do estado actual) | **SIM** (recarrega ao gravar) | fotografar a frota; medido 11:47:05 com 13 recargas e bits preservados |
+| `chart_save_template` | nao | so grava o .tpl |
+| `chart_apply_template` | **SIM**, mas so naquele grafico | e o caminho que faz nascer instancia sem a permissao por grafico |
+
+REGRA: o ciclo de periodo **nao** e um mecanismo de deploy. Ja foi usado no passado como se fosse
+e a receita foi corrigida por medicao (P1.3593/P1.3598): depois de um reattach, o ciclo de periodo
+M5->M15->M5 nos 13 graficos serve para VOLTAR a desenhar e a ler, nunca para carregar codigo novo.
+Se o objectivo e por um `.ex5` novo em memoria, o caminho e a troca de perfil abaixo.
+
+### 10.2 Regra do profile_apply duplo
+
+`profile_apply` no perfil que JA esta activo devolve `ok:false` e **nao escreve nada** no journal
+(medido mais de uma vez, ex. 00:29 e 11:47). Nao e falha do MCP: e o terminal a recusar recarregar
+o que ja esta carregado. Para recarregar de facto e preciso TROCAR de perfil e voltar:
+
+```
+profile_apply Default            # ou um perfil-ponte limpo, ex. XAI_SAFE_PRE_1254
+profile_apply <perfil alvo>      # ex. XAI_DELTA_7USD
+```
+
+Ponte medida: `XAI_SAFE_PRE_1254` -> `XAI_DELTA_7USD` as 00:31:35-00:31:39, 13 `[START]` seguidos.
+Confirmacao obrigatoria depois de qualquer recarga: sonda 0 em 13/13 (`mql=1`, `cod=0`, ficheiros
+frescos) e `declarar-forward.ps1` so sem `-Forcar`.
+
+AVISO (P1.3520): toda a recarga pode perder a permissao **por grafico** (`MQL_TRADE_ALLOWED`).
+Se a sonda 0 fechar abaixo de 13/13, o unico caminho e o DONO marcar F7 > Comum >
+"Permitir negociacao algoritmica" nos graficos escuros. Nem `chart_apply_template`, nem
+`profile_apply`, nem editar `expertmode` no .chr/.tpl religam esse bit - esta medido e refutado.

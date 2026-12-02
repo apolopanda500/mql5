@@ -65,7 +65,9 @@ def parse_profit(valor: str):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--janela', default='', help='inicio da janela do servidor (YYYY-MM-DD)')
-    ap.add_argument('--saida', default=os.path.join(AQUI, 'Experts', 'XAU_AI_PRO', 'EQUIPE', 'FORWARD', 'trades.jsonl'))
+    # P1.3597: era AQUI (a pasta Tools) e escrevia em Tools\Experts\...\trades.jsonl,
+    # fora do canal. A raiz do MQL5 e MQL5 = dirname(AQUI).
+    ap.add_argument('--saida', default=os.path.join(MQL5, 'Experts', 'XAU_AI_PRO', 'EQUIPE', 'FORWARD', 'trades.jsonl'))
     ap.add_argument('--saldo', type=float, default=0.0, help='saldo de referencia para o DD em %')
     ap.add_argument('--print', action='store_true')
     args = ap.parse_args()
@@ -101,6 +103,29 @@ def main() -> int:
                 'profit': parse_profit(row.get('Value', '')),
             })
 
+    # P1.3598: DEDUP PELO TICKET DO DEAL.
+    # MEDIDO 12/11/2026 19:05 no proprio stream: o mesmo fecho entra TRES
+    # vezes, com o mesmo ticket e o mesmo segundo -
+    #   2026.11.12 10:45:11,TRADE_CLOSE,GBPUSD,PERIOD_H1,11120278281,INFO,EXEC,Posicao fechada,profit=10.08,CLOSED
+    # O `Ticket` do evento e o DEAL (XAU_AI_PRO.mq5:1972
+    # EventTradeClose(symbol, (long)deal, ...)), unico por execucao: repetir o
+    # mesmo deal e REEMISSAO, nao trade novo. Contar linhas dava 18 trades e
+    # 159.85 USD quando existiam 16 e ~139.69 - e o PF sai de dados inflados.
+    # Ticket vazio NAO se deduplica: nunca se inventa unicidade a partir de nada.
+    brutos = len(trades)
+    unicos = {}
+    semTicket = 0
+    for t in trades:
+        k = t['ticket']
+        if k:
+            if k not in unicos:
+                unicos[k] = t
+        else:
+            semTicket += 1
+            unicos[('sem_ticket', semTicket)] = t
+    trades = list(unicos.values())
+    duplicados = brutos - len(trades)
+
     por_dia = collections.defaultdict(list)
     for t in trades:
         por_dia[t['quando'].date()].append(t)
@@ -127,6 +152,8 @@ def main() -> int:
         'janela_inicio': args.janela or '',
         'dias_com_trades': len(por_dia),
         'trades_total': len(trades),
+        'trades_brutos': brutos,
+        'duplicados_fechados': duplicados,
         'wins': len(gains),
         'losses': len(losses),
         'bruto': round(sum(t['profit'] or 0.0 for t in trades), 2),
@@ -146,7 +173,8 @@ def main() -> int:
     if args.print:
         print(json.dumps(linha, indent=2, ensure_ascii=False))
     else:
-        print(f'G11: trades={linha["trades_total"]} wins={linha["wins"]} losses={linha["losses"]} '
+        print(f'G11: trades={linha["trades_total"]} brutos={linha["trades_brutos"]} '
+              f'duplicados={linha["duplicados_fechados"]} wins={linha["wins"]} losses={linha["losses"]} '
               f'PF={linha["pf"]} DD={linha["dd_max_usd"]} USD ({linha["dd_max_pct"]}%) '
               f'dias_com_trades={linha["dias_com_trades"]}')
     return 0
