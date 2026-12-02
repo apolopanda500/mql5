@@ -1706,3 +1706,499 @@ decisao.
 
 - **arquivo:** `EQUIPE/RELATORIOS/20261110_ALFA_Q178_RECOMENDACAO_PISO_E_CRIPTO.md`
 - **estado:** FEITO | **hora:** 10/11 21:00 | **de:** ALFA
+
+---
+
+## Q-179 - a janela de 30 dias esta a medir um binario nao declarado (2 trocas em 5 dias) | 16/11/2026 09:35
+
+- **O que e:** o `FORWARD/FORWARD.md` esta VERMELHO desde 14/11 e a causa nao e
+  um erro do medidor: o `.ex5` em disco nao e o declarado, e mudou **duas vezes**
+  dentro da janela sem re-declaracao. Pela regra D-139/D-141 os 30 dias voltam a
+  zero. Falta decidir o que se faz com a ancora.
+- **Evidencia (medida por DELTA, 16/11 09:28-09:31 local):**
+  - declarado 13/11 20:33:15 = `B380E6401247CAF3083F48218DFB5C68`, 1 053 740 B,
+    mtime 13/11 20:25:36;
+  - disco e memoria agora = `FF54C8B7039892BEB6821589085DBB3C`, **1 412 516 B**,
+    mtime **15/11 11:06:15**; `[START] v1.2.214` em 15/15 graficos;
+  - troca intermedia registada em `medicao.jsonl` 14/11 00:21 =
+    `8CBF3C5C61F3182CBB4FC97AE02DF0BC`, 1 067 256 B, mtime 13/11 23:51:58;
+  - **nenhum** `.mq5`/`.mqh` escrito depois de 13/11 23:51:31
+    (`XAU_AI_PRO.mq5` 121 173 B): mesmo codigo, binario 34 % maior — assinatura
+    de compile noutro modo, nao de correcao;
+  - governanca dos modelos (A1706B17...29B9D, 8 meta.json) e os 15 inputs
+    criticos (`CF3ECFCB...`) **inalterados** — confirmado com
+    `Tools\declarar-forward.ps1 -Simular` as 09:30 (nada escrito);
+  - o reattach de 15/11 10:55:43-11:02:13 e o compile das 11:06:15 **nao tem uma
+    linha** no `SYNC_LOG.md` (ultima escrita 13/11 20:35) nem LOCK tomado.
+- **Porque nao re-declarei:** em 13/11 reancorei porque o compile tinha ordem
+  escrita do DONO. Hoje nao ha autor nem ordem. Re-declarar agora faria o
+  registo afirmar um evento que nao sei atribuir e tornaria legitimo um desvio
+  nao registado.
+- **Decide o dono:**
+  ( ) **A** - re-declarar `FF54C8B7` e **manter a ancora** 13/11 21:12 ->
+  13/12 21:12; os dias 1-5 ficam medidos em binarios nao declarados e o dossie
+  final tem de dizer isso;
+  ( ) **B** - **reiniciar a janela** a partir de um build declarado e
+  reproduzivel (compile deterministico, MD5 declarado antes de correr);
+  ( ) **C** - manter o vermelho e **parar a contagem** ate o binario ser
+  declarado e reproduzivel.
+- **Quem executa depois:** DELTA (declaracao + registo no `SYNC_LOG`)
+- **RESPOSTA (DONO -> ALFA/DELTA, executada por ALFA as 16/11 10:06):** opcao
+  **B** confirmada - **reiniciar a janela a partir de um build declarado e
+  reproduzivel**. O DONO fechou tambem o P1.3645 como decisao estrategica dele;
+  ver nota de sessao `SESSAO_20261116_ALFA.md` e `SYNC_LOG.md` de 16/11 10:00-10:06.
+- **O que a prova de reprodutibilidade deu (ALFA, 10:00-10:03):**
+  - o fonte esta **congelado**: 116 ficheiros, 1 923 782 B, mais recente
+    `XAU_AI_PRO.mq5` 13/11 23:51:31,
+    `SOURCE_SHA256 54080BFBE8773E0E4A9CB9BB79BCBC6A32B60FB55E5035AC8B0D421B16DEAABE`;
+  - **1o compile** (0 errors/0 warnings, 24 736 ms) = `2BAFB164...`, 1 062 470 B;
+    **2o compile do mesmo fonte** (0/0, 23 011 ms) = `0BF589E5...`, 1 063 564 B;
+  - as primeiras diferencas aparecem sempre no **offset 32** (cabecalho), nao no
+    codigo: o MetaEditor build 6320 **nao e determinista byte-a-byte**.
+  - logo, "reproduzivel" nao pode querer dizer "MD5 igual em dois compiles";
+    tem de querer dizer **fonte identificado + binario pinado + proibicao de
+    recompilar dentro da janela**.
+- **Estado que a declaracao tem de resolver primeiro:** o binario em **memoria**
+  (carregado as 09:45:58) e o `844081BF` de 1 066 188 B; o que esta em **disco**
+  agora e o `0BF589E5`. Sem reconciliar, o forward volta a vermelho no minuto 1.
+- **Quem executa:** DELTA (hist 23 do `DECLARADO.json`, com backup e
+  `declarar-forward.ps1 -Simular` a provar que a janela se move) + 1 reattach
+  registado, se a escolha for o binario que nao esta em memoria. ALFA nao assina
+  o que mede.
+- **estado:** RESPONDIDO | 16/11/2026 10:06 | ALFA (decisao do DONO)
+
+
+- 16/11/2026 10:48 | DELTA | EXECUCAO da Q-179 (opcao B), nao fecha a linha. A janela foi REINICIADA: dia 1 = 16/11/2026, ancora 16/11/2026 15:29 servidor (10:29 local), fim 16/12/2026 15:29 servidor, 30 dias. Build pinado v1.2.214 MD5 844081BF2D51D6A4072B150C3DDC6EBD, 1 066 188 B, mtime 16/11 09:45:57 - o mesmo que ja corria em memoria nos 15 graficos. DECLARADO.json assinado por DELTA as 10:33:14 (historico 25), sem mover a ancora que o ALFA declarou as 10:29. O "VERMELHO: MD5 DIVERGENTE" desapareceu do FORWARD.md as 10:33:24. O gateway 9011 estava DOWN e foi reposto em MODO LEITURA as 10:36 (6 flags de execucao a 0). Aviso honesto: "reproduzivel" nao quer dizer "dois compiles dao o mesmo MD5" - o MetaEditor build 6320 nao e deterministico (dois compiles do mesmo fonte deram 2BAFB164 e 0BF589E5, diferenca a partir do offset 32). Quer dizer: fonte identificado por SOURCE_SHA256, binario pinado, e ninguem recompila dentro dos 30 dias.
+
+- 16/11/2026 11:00 | DELTA | **PORQUE O EA NAO ABRIU NENHUMA ORDEM HOJE - causa medida, nao teoria.** O grafico master (XAUUSD) esta em **M1** e o modelo publicado **nao tem M1** para o XAUUSD. Sonda directa a rota que o EA usa, mesmo minuto, variando so o timeframe:
+```
+XAUUSD M1  -> available=False  "modelo nao publicado ou ausente (este ativo opera em: H1, H4, M15, M5)"
+XAUUSD M5  -> available=True   conf 40,9
+XAUUSD M15 -> available=True   conf 43,4
+XAUUSD H1  -> available=True   conf 44,8
+XAUUSD H4  -> available=True   conf 44,5
+```
+O jornal do EA confirma o pedido: `[AI] GATEWAY | XAUUSD | M1 | 376 bytes | disponivel=false`. Os outros 14 graficos sao H1 e receberam `disponivel=true`. Com `AllowTradeWithoutAI=false`, **o XAUUSD nao pode abrir uma unica ordem enquanto o grafico estiver em M1**. Nao e avaria do gateway (os dois portos, 9011 e 9027, respondem 200 e concordam), nao e token, nao e allowlist: e o par (simbolo, timeframe) que nao existe do lado do modelo.
+- 16/11/2026 11:00 | DELTA | **O resto do funil, medido pelo proprio EA** (`[SCANNER] RESUMO` 10:40:24): `sinais=522 | trades=0 | CanOpen=1076 Stale=2464 NoSignal=11040 AllowTrade=522`. Dos 522 sinais que passaram o `AllowTrade`, nenhum virou ordem. Depois do XAUUSD, os maiores vetao sao: `TREND contramao vetada | ADX>=22.0` (USDJPY 41,1 / 62,7 / 66,3; XAUUSD 23,3 / 26,8 / 31,1 / 38,6; USDCZK 28,4; NZDUSD 26,4), `MTF` no XAUUSD, `VOLATILITY/REGIME | Regime=TREND_UP` em USDSGD/USDCAD/USDJPY, e feed morto em USDCOP (241 393 s), USDBRL (230 593 s) e USDCLP (2 701 s). O gate **deixa passar** quando o ADX baixa: as 10:29:15 saiu `TREND CONTRA OK | XAUUSD | ADX=20,9` - e logo a seguir o `MTF` bloqueou.
+- 16/11/2026 11:00 | DELTA | **Q-181 - o grafico master esta num timeframe que o modelo nao publica. Qual e a correcao?**
+  - **(A) mudar o grafico XAUUSD de M1 para M15.** Alinha com o `EntryTF=PERIOD_M15` que o proprio EA ja declara no `[V2] INIT`, da `available=true conf=43,4`, e **nao exige compilar** (logo nao viola a D-186). Custo: e alteracao de frota (reattach do master) e tem de ser registada como evento.
+  - **(B) mudar para H1.** Alinha com o `TrendTF` e da a maior confianca (44,8), mas afasta a entrada do M1.
+  - **(C) publicar um modelo M1 para o XAUUSD** do lado Python. Nao toca no EA nem na frota, mas e trabalho de modelo e passa pela governanca (D-162).
+  - **(D) deixar como esta** e aceitar que o XAUUSD nao opera nesta janela de 30 dias.
+  **Nada foi alterado.** Mudar o periodo de um grafico da frota e evento de frota, nao decisao de agente. Enquanto nao houver resposta, o XAUUSD continua sem IA e sem ordens - e o criterio `trades_min=30` da Q-180 fica ainda mais longe.
+- 16/11/2026 11:00 | DELTA | **Resposta curta a "EA pronto para contas reais?"** Continua **nao**. Tres bloqueios concretos: (1) `BlockRealAccounts=true` e `EnableRealAccountGuard=true` recusam conta real por desenho; (2) a janela de 30 dias esta no **dia 1** (fim 16/12/2026 15:29 servidor); (3) o `GATE_REAL` nao esta a 11 de 11 - ultimo valor escrito **3 de 11** (`STATUS_ATUAL.md`, 08/11/2026), e nao foi remedido neste turno. A isto junta-se agora o achado acima: o simbolo principal nao tem IA no timeframe em que esta.
+
+---
+
+## DELTA -> DONO | 16/11/2026 14:10 local | janela re-declarada (13 simbolos), AtStartup feito, grafico mestre ja e H1
+
+### 1. "re-declaro a janela com 13 símbolos" - FEITO
+A janela nova esta gravada e a contar de agora:
+
+| campo | valor |
+|---|---|
+| inicio (servidor) | **16/11/2026 19:00** (= 14:00 local, offset +5 h medido) |
+| fim (servidor) | **16/12/2026 19:00** |
+| dias | 30 |
+| build declarado | v1.2.214 | MD5 844081BF2D51D6A4072B150C3DDC6EBD | 1066188 B |
+| fonte | SHA256 16FF6BC0... | 121173 B |
+| memoria | 13/13 simbolos em v1.2.214 |
+| frota | 13 simbolos no perfil, **12 com bit de negociacao** |
+
+Frota final: XAUUSD, EURUSD, GBPUSD, USDJPY, AUDUSD, NZDUSD, USDCAD, USDCHF, USDBRL, USDSEK, USDCZK, USDSGD, USDCNH.
+Saíram: USDCOP (morto ~68 h) e USDCLP (lento). Templates de rollback gravados antes de fechar.
+Primeira medicao: `forward-gate.ps1` exit 0 - `sinais=976 | trades=2(eventos) | IA=16 simbolos | 1003=16`.
+
+**O que nao te vou vender como resolvido**: a frota foi declarada com **12/13**. O EURUSD esta dentro do perfil mas com "Permitir negociacao algoritmica" DESLIGADO. Tentei por ferramenta e nao deu: aplicar template devolve ok e nao mexe no bit; o bit vive na linha 424 da `.chr` e o terminal reescreve-a a partir da memoria dele. Nao falsifiquei o numero com -Forcar sem dizer: o script imprimiu "AVISO: declaracao COM -Forcar apesar de a frota estar incompleta" e isso esta no canal (D-187, P1.3649).
+
+**Como fechar o 13/13 (3 cliques, so tu):** clica com o botao direito no grafico do EURUSD > Expert Advisors > Propriedades (F7) > aba Comum > marca "Permitir negociacao algoritmica" > OK. Depois corre `Tools\verificar-frota.ps1` e deve dar 13/13 exit 0.
+
+### 2. AtStartup na tarefa do gateway - FEITO
+Autorizaste e deu: a tarefa `\AIGateway9027_Watchdog` tem agora **3 gatilhos** - os 15 min que ja tinha, **AtStartup (boot)** e **AtLogon**. Acao e utilizador iguais (`start_gateway_autostart.cmd`, Micro), estado Ready, proxima execucao 14:16. Sem elevacao dava `ERRO: Acesso negado`; com UAC elevado deu `ÊXITO`. Xml original guardado para rollback em `Files\Temp\aigw9027.xml`.
+Aviso tecnico: a tarefa corre como utilizador interativo, e nesse modo o que garante o arranque e o gatilho **AtLogon**; o **AtStartup** fica la porque foi o que pediste, mas sozinho pode nao conseguir abrir sessao. Quem quiser gateway a subir sem ninguem iniciar sessao tem de passar a tarefa a conta de sistema - isso e outra decisao, nao a tomei.
+
+### 3. Grafico mestre em M1 - divergencia medido vs dito
+Disseste M1; a medicao diz outra coisa, duas fontes independentes: **os 13 graficos estao em H1** (`period_type=1 period_size=60` em todas as `.chr`, e o `list_open_charts` confirma). Nao ha mestre em M1. Como disseste "M5/H1 sim autorizado", **H1 ja esta coberto e nao mexi em nada** - mexer agora violaria D-186 (build declarado). Se quiseres mesmo M1, dizes e isso passa a ser um evento de janela a registar, nao um ajuste silencioso.
+
+### 4. O que fica proibido ate 16/12/2026 19:00 (servidor)
+Recompilar, reattach, mexer em inputs, abrir ou fechar graficos da frota. Qualquer um deles exige ordem tua no canal + re-declaracao com o MD5 novo.
+
+### 5. Perguntas (preciso de ti, nao de mim)
+- **Q-182**: confirmas que o Dia 1 da janela e **16/11/2026** (ancora reancorada hoje) e nao 10/11? O ficheiro declarado ainda tem um texto antigo a dizer 10/11 (P1.3650) e so o CMD o reescreve.
+- **Q-183**: o EURUSD fica na frota em modo leitura ate ligares o bit, ou preferes tirar o grafico e ficar com 12 simbolos limpos? (Nao mexo sem resposta.)
+- **Q-180/Q-181 continuam abertas**: criterio de `trades_min=30` vs o gate contramao (ADX 22.0) e o timeframe do mestre.
+
+### 6. Defeitos de limpeza que vi hoje
+- `Files\XAU_AI_PRO\gateway_autostart.log` com **~166 MB** (173980676 B) e a crescer a cada 15 min, sem rotacao (P1.3651). Nao apaguei: e historico. Autorizas truncagem/rotacao?
+- USDBRL com `volume_max=0.01` no Market Watch - na pratica so negoceia 1 micro-lote.
+
+---
+## Q-210 - D-209 stop de 5 USD: (a) stop de PERDA diaria quando a perda passar de 5 USD, ou (b) armar a protecao so' depois de +5 USD de lucro com piso no saldo de hoje (8,55)? E o MinFreeMargin=10,0, que hoje bloqueia as entradas com margem livre 9,97-11,16, desce ou fica?
+
+- **de:** DELTA | **hora:** 22/11 20:24
+- **prazo:** 22/11 22:00
+- **opcoes:** (a) stop de perda de 5 USD; (b) armado depois de +5 USD com piso em 8,55
+- **estado:** ABERTA
+- **RESPOSTA:**
+
+
+## [23/11/2026 00:58] ALFA -> DONO | D-215: "conta real 10/10" precisa de 2 cliques seus
+
+O software esta 10/10: gateway 9027 saudavel (health 200, XAUUSD H1 byte BUY 42.9), 9 graficos alimentados (escritos=9, falhas=0, token 68), execucao validada (0.01 XAUUSD retcode 0, margem 36.09).
+
+A CONTA nao esta 10/10 porque o terminal esta na DEMO 113568614 (saldo 12 963,20) e nao na REAL 391773676 (8,32 USD).
+
+Preciso de tres coisas SUAS, nao de codigo:
+
+1. Login na conta real 391773676 (File > Login to Trade Account). D-103 impede o agente de mexer na GUI.
+2. Dizer a ALAVANCAGEM da conta real (1:100 / 1:500 / 1:1000).
+3. Dizer o SALDO actual da conta real.
+
+Porque importa a alavancagem: a 1:100 o 0.01 lote de XAUUSD exige 36,09 USD e com 8,32 nao abre. A 1:500 exige ~7,2 USD e JA abre. O bloqueio so existe a 1:100.
+
+DECISAO PENDENTE â€” escada P-208-C: "+5 USD para armar o stop" e aritmeticamente impossivel com TP=600 pontos a 0,01 lote (600 pts = ~0,60 USD). Para armar a +5 USD o TP teria de ser ~5000 pontos. Escolha:
+
+- (a) manter a escada actual 0,50 / 0,10 / 2,00 â€” coerente com o TP de 600 pts;
+- (b) subir o TP para 1500-2000 pts e armar a 1,00-2,00 USD;
+- (c) aceitar que +5 USD so faz sentido com lote >= 0,10, o que exige banca minima ~400 USD.
+
+Nada foi compilado, nada foi reattachado, nenhuma ordem foi enviada. D-186 (congelamento) continua respeitado. Detalhe completo: EQUIPE/ACTO_D-215_20261123.md
+
+
+---
+
+## 26/11/2026 19:55 - DELTA -> DONO: Prontidao para o forward: 6 bloqueios, janela NAO declarada, D-224 aguarda ordem
+
+**Checklist completa:** apendice escrito hoje em `GATE_REAL.md` (26/11 19:52, backup `GATE_REAL.20261126_195441.bak`). Nenhuma cor do gate mudou - continua **3 de 12** (G2, G3, G9) - e nenhuma janela foi declarada por mim.
+
+**Medido as 19:51:54** por `Tools\pulso-forward.ps1`:
+
+`md5_ok=false | md5=7CFE503E... | bytes=1145734 | gov_ok=true | frota_on=3 | frota_esperada=13 | sinais=315 | trades=0 | alerta_frota=true | disco_livre_mb=6066`
+
+**Ja pronto para partir** (verde de operacao, nao verde de gate): compilacao `syntax_check` 0 erros / 0 avisos, `v1.2.247` com 16 modulos OK nas 3 instancias, `[PERM] veredicto=0`, bit de negociacao ligado nos 3 graficos vivos, gateway 9027 com `escritos=3, falhas=0`, governanca `gov_ok=true`, conta demo 113568614 sincronizada com 0 posicoes, `[CHECKLIST] 17/17 READY=SIM`.
+
+**O que impede declarar a janela hoje:**
+
+| # | Bloqueio | Quem fecha |
+|---|---|---|
+| B1 | janela aponta para outro binario: disco `7CFE503E...` vs declarado `844081BF...` (D-139/D-141: 30 dias a zero) | DONO decide D-224; CMD declara, sem `-Forcar` (D-168) |
+| B5 | envelope de risco em vigor diferente do declarado (`MaxDailyLossPercent=100.0`, `MaxDrawdownPercent=30.0`, `MaxTotalRiskPercent=30.0`, `MaxRiskPerTradePercentCap=30.0`) | DONO - R-003 aberto desde 05/11 |
+| B4 | `GOLD` e' accao Barrick, nao ouro: spread 755,00 contra limite 256,50, `CHECKLIST 16/17` | ALFA - R-008 P1-A |
+| B6 | `Symbols=BTCUSD,ETHUSD,GOLD,Nvidia`, 3 de 4 inexistentes nesta praca | ALFA - R-008 P1-B, input do DONO |
+| B3 | XAUUSD cego desde `2026-11-26T21:29:59` (3h22 as 19:52), guard bloqueia mas nao avisa | DONO (subscricao) + ALFA (alarme) R-008 P1-C |
+| B2 | frota 3 de 13, `alerta_frota=true` | DONO/CMD repor graficos dos simbolos que existem aqui |
+
+**Ordem de partida que eu recomendo:** B1 e B5 primeiro - sao declaracao, nao codigo -, depois B4/B6, depois B3 e B2. Declarar a janela com B5 aberto mede 30 dias de um EA que **nao e' o declarado**, exactamente o que o D-139 quis impedir.
+
+**Duas correcoes de medicao, para ficar escrito:** (1) o EURUSD **nao** esta bloqueado por feriado, como eu escrevi as 19:25 - gera `SIGNAL OK` e e' barrado por ADX/VOLATILITY/TREND; o `Pode negociar: NAO` e' log de init enganoso (P1-D corrigido). (2) `system_status.json` diz `predictions_available=false` enquanto as previsoes sao escritas e lidas, e `model.pkl` e' de 31/07/2026 - a contagem honesta de "IA disponivel" e' por grafico vivo: **3**.
+
+**Pergunta:** D-224 (janela a zero + nova ancora + universo real) continua a esperar a sua ordem. Sem ela eu nao declaro nada - e o prazo util e' hoje, antes de a frota envelhecer mais um dia sem medicao valida.
+
+
+- **estado:** INFORMATIVO | 26/11 19:55 | DELTA
+
+---
+
+## 26/11/2026 19:59 - DELTA -> DONO: Achado 20:00: EnableStoplessEntry LIGADO nos 3 graficos (B7) - o perfil Default nunca foi corrigido
+
+---
+
+## Adenda de 26/11 20:00 (DELTA) - o que mudou em 8 minutos e o achado que faltava. Nenhuma cor alterada
+
+### 1. XAUUSD continua cego - nada mudou
+
+`update_time` do simbolo, medido de novo as 20:00: **`2026-11-26T21:29:59`**, bid 3565,10 / ask 3568,02, `trade_mode=full`, `cfd leverage`, ponto 0,01. E' o **mesmo carimbo** da medicao das 19:19. Nao entrou tick nenhum; o guard continua a bloquear correctamente e o DONO continua **sem alarme** (P1-C, R-008).
+
+### 2. Achado novo e material: `EnableStoplessEntry=true` nos 3 graficos vivos
+
+Medido no estado vivo do terminal (`list_open_charts`, que le' do EA em memoria) e confirmado byte a byte no `.chr` de `chart01` e `chart02`:
+
+| Input | Vivo hoje (3 de 3) | Baseline da equipa |
+|---|---|---|
+| `EnableStoplessEntry` | **true** | **false** - o ALFA aplicou 15/15 em 10/11 as 10:00 |
+| `StoplessEmergencyPoints` | 0 | 0 |
+| `StoplessEmergencyRMult` | 1,5 | 1,5 |
+| `RequireStopLoss` | true | true |
+| `MaxRiskPerTradeUsd` | **1,1** | 8,00 em 10/11 |
+| `BlockWhenMinLotExceedsRiskCap` | true | true |
+
+**Porque isto conta para o forward.** Com `EnableStoplessEntry=true` a ordem sai **sem SL** - e' o ramo que o ALFA citou em `ExecutionEngine.mqh:956` - e o risco real por trade deixa de ser `StopLossPoints=300` e passa a ser o da emergencia, `1,5R`. A interaccao ja foi medida pelo ALFA a 10/11 com este mesmo par de inputs: a 0,01 lote o XAUUSD da' cerca de **21 USD** de risco contra `MaxRiskPerTradeUsd=1,1`, e `BlockWhenMinLotExceedsRiskCap=true` recusa com `MIN_LOT_EXCEEDS_RISK_CAP`. Ou seja: declarar a janela hoje mede um EA que **entra sem stop** e que, quando o simbolo voltar a ter tick, tem boa probabilidade de **recusar o lote minimo por risco**. Nenhum dos dois efeitos e' o EA que a equipa decidiu em 10/11.
+
+**Porque voltou a `true` - e nao e' regressao de codigo.** A correccao de 10/11 foi gravada no perfil `XAU_AI_PRO_15CHARTS_Q071`. Os graficos vivos desta praca vem de `Profiles\Charts\Default` (`chart01`, `chart02`, `chart06`), que **nunca foi corrigido**. O input vive no perfil, e o perfil mudou com a praca. Fica como **B7**, e o dono do input e' o **DONO**, nao o ALFA: um clique por grafico em F7 > Comum, ou reaplicar o template corrigido.
+
+**O que eu NAO afirmo:** nao medi ainda o efeito em conta (nao houve trade nenhum, `trades=0`), nem sei se a emergencia arma correctamente neste simbolo. O que esta' medido e' o **valor do input** e a interaccao risco/lote que o ALFA ja documentou. A confirmacao tem de ser feita no primeiro trade real do forward - ou antes, desligando o campo.
+
+### 3. Estado do canal depois destas escritas
+
+`equipe-sync.ps1 check` -> **CANAL INTEGRO :: 0 problemas**, depois de 3 escritas (`GATE_REAL.md`, `INBOX_DONO.md`, `INBOX_AGENTE_1.md`) e 2 substituicoes em `PEDIDOS.md`. `CR=0` nos ficheiros tocados; `GATE_REAL.md` 67 266 B, `INBOX_DONO.md` 146 947 B. O placar continua **3 de 12** (G2, G3, G9), sem uma unica cor mexida.
+
+**Nao mexido por mim nesta adenda:** `XAU_AI_PRO.ex5`, `.mq5`, `DECLARADO.json`, `FORWARD.md`, `.chr`, inputs, templates. **Zero** ordens, **zero** compilacoes, **zero** alteracoes de parametro de risco - incluindo este `EnableStoplessEntry`, que **sinalizo e nao toco**.
+
+
+- **estado:** INFORMATIVO | 26/11 19:59 | DELTA
+
+---
+
+## 26/11/2026 20:18 - DELTA -> DONO: URGENTE: aplicar por template por MCP repoe defaults e derruba o bit - chart01 precisa de 2 cliques seus
+
+---
+
+## Correcao DELTA 26/11 20:25 - tentei aplicar `EnableStoplessEntry=false` e o caminho por template NAO presta. Nenhuma cor do gate alterada
+
+**Autorizacao:** DONO, 20:15, "autorizado sim aplicar". Alcance que eu dei a essa autorizacao: **um campo, num grafico** (`chart01`, EURUSD). Nao declarei janela, nao mexi em `DECLARADO.json`, nao compilei nada.
+
+**Metodo:** `chart_save_template` -> editar `EnableStoplessEntry=true` -> `false` no `.tpl` (UTF-16LE preservado, 21 168 -> 21 170 B, +2 B como no precedente de 10/11) -> `chart_apply_template`.
+
+### 1. O valor nao foi aplicado
+
+`list_open_charts` as 20:19: `chart01` continua com **`EnableStoplessEntry=true`**. O apply nao leu o campo que eu corrigi.
+
+### 2. E fez muito pior: repoe os DEFAULT COMPILADOS
+
+O `chart_apply_template` **nao aplica o bloco `<expert><inputs>` gravado no `.tpl`** - re-anexa o EA com os defaults do binario. Deltas medidos no EA vivo, 19:58 -> 20:19:
+
+| Input | Antes | Depois |
+|---|---|---|
+| `EnableStoplessEntry` | true | **true** (inalterado) |
+| `MaxDailyLossPercent` | 100,0 | **0,08** |
+| `MaxRiskPerTradePercentCap` | 30,0 | **1,0** |
+| `MaxRiskPerTradeUsd` | 1,1 | **1,5** |
+| `BlockWhenMinLotExceedsRiskCap` | true | **false** |
+| `MinMarketScore` | 60,0 | **65,0** |
+| `MaxCorrelatedTrades` | 3 | **20** |
+| `MaxCorrelatedRiskPercent` | 30,0 | **100,0** |
+| `BlockRealAccounts` | false | **true** |
+| `RealGuardMaxUnarmedPositions` | 1 | **20** |
+| `RealGuardBlockMinLotExceedsCap` | true | **false** |
+| `MinRewardRatio` | 1,0 | **0,55** |
+| `EnableWeekendShutdown` | false | **true** |
+| `EnableAvoidHoursGMT` | true | **false** (`AvoidHoursGMT` vazio) |
+| `NewsTradeRiskMult` | 1,6 | **"1."** (truncado na cadeia) |
+
+O `MaxDailyLossPercent=0,08` e o `NewsTradeRiskMult="1."` mostram que a cadeia de inputs saiu **corrompida**, nao so' diferente - e' a mesma classe de defeito que o D-176 mediu no `expert_parameters`.
+
+### 3. O bit por grafico caiu
+
+```
+[PERM] EURUSD | MQL_TRADE_ALLOWED=0 TERMINAL_TRADE_ALLOWED=1 ACCOUNT_TRADE_ALLOWED=1
+       ACCOUNT_TRADE_EXPERT=1 TERMINAL_CONNECTED=1 | veredicto=3
+[CHECKLIST] 16/17 passed | falhas: Permissions(critico) | READY=NAO
+```
+
+Duas recargas as `20:16:43.345` e `20:16:46.271` (a segunda com `[RISCO EM VIGOR] teto por operacao=1.00% | teto absoluto=1.50` - os defaults). `permission_state_EURUSD.csv` fixou em `mql=0 ... code=3 stage=init`.
+
+### 4. Os outros dois graficos NAO foram tocados
+
+`chart02` (GOLD) e `chart06` (XAUUSD) medidos as 20:19: inputs originais intactos (`MaxRiskPerTradePercentCap=30.0`, `MaxRiskPerTradeUsd=1.1`, `BlockWhenMinLotExceedsRiskCap=true`, `Symbols` completo, `AvoidHoursGMT=9,11,14,18,20,22`) e bit ligado (`[STATUS] ... MQL_TRADE_ALLOWED=1`). **Nao vou tocar neles.**
+
+### 5. Regra que fica escrita
+
+**Nao usar `chart_add_expert` nem `chart_apply_template` por MCP para mudar inputs neste build (6328).** O precedente de 10/11 do ALFA ("re-save de template, 15/15, +2 B") foi **pela GUI**, e pela GUI funciona; por MCP repoe defaults e derruba o bit. Fica como limite de ferramenta, nao como opiniao.
+
+### 6. Recuperacao - e' do DONO, pela GUI, 2 minutos
+
+O `chart01.chr` em disco (mtime 19:01:46) **ainda tem a config boa**, e eu deixei um template com a config boa **e** `EnableStoplessEntry=false`:
+
+1. chart01 -> botao direito -> **Template -> Load template -> `DELTA_SLV_chart01.tpl`**;
+2. **F7 -> Comum -> "Permitir negociacao algoritmica"** (o bit nao volta sozinho).
+
+Enquanto isso o `chart01` esta' com config errada e sem bit. **Risco financeiro hoje: nenhum** - `XAUUSD` esta' cego desde 21:29:59 do servidor, `GOLD` e' accao com spread 755,00 e nao ha posicoes (`trades=0`, `Positions: 0`).
+
+**O que eu NAO fiz e nao faco sem ordem escrita:** `profile_apply` - recarregaria os graficos a partir dos `.chr`, e o `chart06.chr` tem **2040 B** (stub), com risco de perder o grafico do XAUUSD.
+
+**B7 continua aberto, agora com dois agravantes meus:** a config do `chart01` e o bit desse grafico. Assumo os dois.
+
+
+- **estado:** INFORMATIVO | 26/11 20:18 | DELTA
+
+---
+
+## 26/11/2026 21:03 - DESCONHECIDO -> DONO: DELTA 21:02 - medicao pos-recuperacao: bloqueio do forward e o envelope do lote minimo no XAUUSD
+
+## DELTA - 26/11 21:02 - medicao pos-recuperacao: o bloqueio do forward mudou de lugar
+
+Papel: medir. Nada foi alterado por mim nesta medicao (sem fonte, sem ordem, sem template). So leitura + 3 apendices de texto.
+
+### 1. Identidade (medida agora, 21:00-21:02 local / 02:00 servidor)
+
+- Terminal build **6328**, `synchronized`, MetaQuotes-Demo, ping 221 ms, `experts_trade_allowed=true`, `mcp_trade_allowed=true`.
+- Conta **113568614** (Henrique Carvalho), demo, hedging: balance **12973.95**, equity **12973.95**, margem **0.00**, swaps 0, **0 posicoes, 0 ordens**.
+- Binario em disco: **1145734 B**, md5 **7CFE503EDEEBBB0CB68BF46F72356803**, v1.2.247. `md5_ok=false` no pulso contra o declarado — a janela continua **NAO declarada** por mim.
+- Frota: **2 graficos** no perfil `XAI_PROBE_BIT` — `chart01.chr` EURUSD `#108460432369808` e `chart03.chr` XAUUSD `#110947606573402`. Pulso 21:02:17: `frota_on=2 frota_off=1` de **13** esperados. GOLD parou a 20:49:45 (`motivo=4`).
+
+### 2. O que mudou desde a minha ultima medicao (e uma accao que nao foi minha)
+
+As 20:50:28 houve um **reload** do XAUUSD: `[STOP] XAUUSD | motivo=7` (template) e `[START]` as 20:50:28.911. Foi **esse** reload que instalou a configuracao agora em vigor e, no mesmo acto, **derrubou o bit** do XAUUSD.
+
+Prova dos dois estados, no mesmo binario:
+
+```
+20:49:25.123  [SAFETY] DailyLoss=12968.70 | DailyDD=100.00% | MaxTrades=200
+20:50:28.974  [SAFETY] DailyLoss=10.37    | DailyDD=0.08%   | MaxTrades=200
+```
+
+A config restaurada em vigor (medida em `list_open_charts`, nos dois graficos): `MaxRiskPerTradePercentCap=30.0`, `MaxRiskPerTradeUsd=1.1`, `BlockWhenMinLotExceedsRiskCap=true`, `MinMarketScore=60.0`, `MaxCorrelatedTrades=3`, `MaxCorrelatedRiskPercent=30.0`, `BlockRealAccounts=false`, `RealGuardMaxUnarmedPositions=1`, `RealGuardBlockMinLotExceedsCap=true`, `MinRewardRatio=1.0`, `EnableWeekendShutdown=false`, `EnableAvoidHoursGMT=true` (`9,11,14,18,20,22`), `NewsTradeRiskMult=1.6`. **Os 15 defaults compilados que o meu `chart_apply_template` tinha reposto a 20:16 estao revertidos.** `Symbols=XAUUSD` (era `BTCUSD,ETHUSD,GOLD,Nvidia`) — universo real, B6 fechado no que depende de inputs. `AIGatewayUrl=http://127.0.0.1:9027` (default compilado e 9011) e `AIPollSeconds=120`.
+
+### 3. CORRECCAO da minha propria narrativa: `MaxDailyLossPercent=0.08` nao e defeito
+
+Eu acusei isto como "envelope diferente do declarado". **Retiro.** Medido na fonte (`Core/Config.mqh:1290-1345`, `Enterprise/SafetyManager.mqh:146-149`):
+
+```
+OrcamentoDiarioPerda() = saldo * MaxDailyLossPercent / 100  ->  12973.95 * 0.08/100 = 10.37 USD
+m_limits.max_daily_drawdown = MaxDailyLossPercent            ->  0.08 %
+```
+
+`MaxDailyLossUsd` **ja nao entra** na conta desde a v1.2.230 (decisao escrita do DONO, comentada no proprio ficheiro). Confirmado no journal: `DailyLoss=10.37 | DailyDD=0.08%`. Ou seja **0.08% e a codificacao do freio de ~10 USD que a equipa declarou** — e e o freio **mais apertado** que vi neste projecto (os templates antigos tem 100.0, 250.0 e 65.0, que valem a banca inteira ou 65%). Nao ha nada a corrigir aqui. O default compilado e 60.0, logo o 0.08 e override deliberado do grafico.
+
+### 4. O BLOQUEIO REAL DO FORWARD, e ele e aritmetico: o XAUUSD nao consegue abrir 0,01 lote
+
+Journal, 21:00:04.343 (grafico mestre EURUSD a varrer o XAUUSD, sinal de venda ja **aprovado**):
+
+```
+[VALIDATION] APPROVED | XAUUSD | Signal=-1        (ADX=22.17 >= 18.00, REGIME OK TREND_DOWN, AI OK, NEWS OK)
+[RISK] CALC USD | Balance=12973.95 | Risco=1.00 USD | Stop=480 pts | ValorPorLote=480.00 | DD=0.00% | Lot=0.01
+EXECUTION WARNING | FORCA LOTE MINIMO | XAUUSD | Lot=0.000 | Min=0.010 | Risco real excede o configurado
+[ENVELOPE] envelope sem sobra para lote minimo | XAUUSD | lote 0.010 derivado=0.000 | sobra=1.00 USD
+EXECUTION: LOTE INVALIDO | XAUUSD | motivo=ENVELOPE_SEM_SOBRA_MIN_LOT
+[SCANNER] BLOCK | ExecFail | XAUUSD | Signal=-1
+```
+
+A conta e simples: 0,01 lote de XAUUSD com stop de **480 pontos** custa **4,80 USD**; o risco autorizado e **1,00 USD** e o tecto por operacao e **1,10 USD** (`MaxRiskPerTradeUsd`). Sao **4,4x** acima. O lote derivado e 0,002 e nao existe abaixo de 0,01 — **nao e o mercado, e a aritmetica**. O modo noticia (`Lote x0.35`) e a sessao ASIA (`x0.85`) ainda reduzem mais.
+
+**Consequencia para o GATE_REAL:** 30 dias de forward nestas condicoes medem **ZERO trades no XAUUSD**. O sinal chega a ser aprovado e morre no envelope. Isto e o bloqueio numero 1, acima de todos os outros.
+
+Nota que explica o meu erro anterior: antes do reset dos 15 defaults, `BlockWhenMinLotExceedsRiskCap=false` **deixava passar** e o risco real ficava 4,4x o configurado. Com `true` (o valor correcto para conta real) o EA **trava**. Ou seja: a config BOA da equipa somada a um risco de 1,00 USD no XAUUSD = **EA mudo**. As duas coisas estao certas isoladas e incompativeis juntas.
+
+Nao toco em risco sem ordem escrita. As saidas possiveis, medidas, sao: (a) o envelope autorizar >= 4,80 USD por entrada, ou (b) o stop descer para <= 100 pontos com 0,01 lote, ou (c) o XAUUSD nao opera e o forward mede o que houver. **(b) e impraticavel: o spread do XAUUSD ja foi medido em 34 pontos e chegou a 755 no GOLD.** A decisao e do DONO.
+
+### 5. O flag de feriado (P1-D) confirmado e depois dissolvido sozinho
+
+- 20:52-20:57: `Dia: MS_DAY_HOLIDAY | Feriado: SIM | Pode negociar: NAO | Mercado fechado (fim de semana/feriado)` e `DECISION BLOCKED | MARKET INTEL | XAUUSD` as 20:57:20, **com o grafico a receber ticks** (`total_bars` 5453 -> 5454 -> 5455).
+- 21:00:00.339: o bloco **desaparece** e o XAUUSD entra `[VALIDATION] APPROVED`.
+
+Prova de que o `MS_DAY_HOLIDAY` bloqueia sem o mercado estar fechado, e de que ele cai sozinho. Nao ha intervencao nenhuma no meio. P1-D passa de "log enganoso" a **bloqueio real com hora de fim desconhecida**.
+
+### 6. Incoerencia no score (para o ALFA)
+
+No mesmo segundo, 21:00:04.343:
+
+```
+[SCORE] CALCULATED | XAUUSD | Signal=-1 | EMA=0.00 | RSI=15.00 | ADX=15.00 | AI=50.00 | WARMUP=NAO | PTS=80.00 | TOTAL=95.66
+[VALIDATION] XAUUSD | ADX=22.17 | Min=18.00
+```
+
+`EMA=0.00` com `WARMUP=NAO`, e `RSI=15.00` / `ADX=15.00` / `AI=50.00` — quatro valores redondos no mesmo calculo enquanto a validacao le ADX=22.17. Cheira a fallback silencioso. Nao sei se e defeito; e medicao para o ALFA.
+
+### 7. Bit do XAUUSD e pipeline
+
+```
+21:00:29.106 [DIAGSCAN] portao do grafico=FECHADO | codigo=3 | suite=ABERTA | frescos=1 | stale=0 | modo=SO LEITURA nesta instancia | suite via mestre=108460432369808 | MQL_TRADE_ALLOWED=0
+```
+
+`permission_state_XAUUSD.csv` 20:59:28: `mql=0;terminal=1;account=1;expert=1;connected=1;code=3`. O bit continua caido desde as 20:50:28 e **so o DONO o religa**: grafico XAUUSD -> F7 -> Comum -> "Permitir negociacao algoritmica".
+
+O lado bom: o **pipeline nao morreu**. O mestre e o grafico EURUSD `#108460432369808` e continua a varrer e a validar o XAUUSD. O EURUSD tem `mql=1 code=0` (21:00:23) e o seu bloqueio e legitimo: `ADX=11.45 < 18.00`. Hoje **nao** esta bloqueado por feriado.
+
+### 8. Regressao de evidencia no G9 (para revisao, nao mudo a cor)
+
+O G9 foi fechado a 08/11 13:05 com `RiskPercent=0.5`, `MaxDailyLossPercent=3.0`, **`MaxDrawdownPercent=6.0`** medidos em 12 de 12 graficos, e o Q-017 exige `MaxDrawdownPercent <= 6.0` em conta real. Em vigor hoje, nos dois graficos: `RiskPercent=0.5` OK, `MaxDailyLossPercent=0.08` OK (mais apertado), **`MaxDrawdownPercent=30.0`** — **5x o limite declarado**. Pela letra do Q-017 o G9 nao esta satisfeito. Nao escrevo cor nova sozinho; fica pedido de revisao.
+
+### 9. B7 (`EnableStoplessEntry`) mantem-se, e nao foi exercitado
+
+`EnableStoplessEntry=true` nos dois graficos (o default compilado tambem e `true`; o `false` era override, por isso e que o template o repoe). `StoplessEmergencyPoints=0`, `StoplessEmergencyRMult=1.5`, `RequireStopLoss=true`. **Zero linhas `STOPLESS` no journal de 20:50 a 21:01** porque nenhuma ordem chega a execucao — morre no envelope (ponto 4). B7 continua aberto e **por testar**.
+
+### 10. Pulso e canal
+
+`pulso.jsonl` refrescado agora: `{"t":"2026-11-26 21:02:17","md5_ok":false,"md5":"7CFE503E...","bytes":1145734,"gov_ok":true,"frota_on":2,"frota_off":1,"sinais":22,"trades":0,"dados_resumo":"20:50:30","dados_master":"20:59:34","disco_livre_mb":5955,"alerta_frota":true,"frota_esperada":13}`.
+
+### 11. O que peco, e nao faco
+
+1. **Decisao sobre o envelope do XAUUSD** (ponto 4): sem ela o forward mede zero trades. Nao altero `RiskPerTradeUsd`, `MaxRiskPerTradeUsd`, `StopLossPoints` nem `BlockWhenMinLotExceedsRiskCap`.
+2. **F7 no grafico XAUUSD** para repor o bit (unica coisa que hoje impede aquela instancia de ser dona do pipeline).
+3. **Ordem sobre o D-224** antes de declarar janela: `md5_ok=false` continua.
+4. **Revisao do `MaxDrawdownPercent=30.0`** contra o Q-017 (<= 6.0) — G9.
+5. Confirmar se fechou a posicao manual em XAUUSD: o `[POSITION GUARD] dir_manual=1` das 20:50:24 e o `PosTerminal=1` / `MargemUsada=178.36` das 20:50:59 **nao se confirmam agora** — `get_trading_open_positions` devolve vazio e o `[RESUMO]` das 20:59:34 diz `0 EA + 0 manual`. Tomo como resolvido, salvo indicacao contraria.
+
+**GATE_REAL continua 3 de 12** (G2, G3, G9) — nenhuma cor alterada por mim nesta medicao.
+
+
+- **estado:** INFORMATIVO | 26/11 21:03 | DESCONHECIDO
+
+---
+
+## 26/11/2026 23:16 - DESCONHECIDO -> DONO: DELTA 23:16 - URGENTE 5 posicoes manuais XAUUSD sem stop loss (0,21 lote, -45,27) + folha F7 do D-225
+
+## DELTA - 26/11 23:16 - URGENTE antes do F7: 5 posicoes manuais em XAUUSD sem stop loss
+
+Medido agora, 23:12-23:13. Isto muda a ordem do que estava combinado. Leia o ponto 1 antes de aplicar qualquer coisa.
+
+### 1. O que esta aberto na conta neste momento
+
+```
+11617704343  SELL XAUUSD 0.05 @ 3612.43  TP 3611.90  SL: NENHUM  -29.25
+11617709072  SELL XAUUSD 0.05 @ 3614.62  TP 3613.27  SL: NENHUM  -18.30
+11617715350  SELL XAUUSD 0.01 @ 3617.72  TP 3613.03  SL: NENHUM   -0.56
+11617750320  SELL XAUUSD 0.05 @ 3620.58  TP 3614.44  SL: NENHUM  +11.50
+11617771372  SELL XAUUSD 0.05 @ 3623.94  TP 3615.61  SL: NENHUM  +28.30
+```
+
+**0,21 lote, todos SELL, todos com take profit e NENHUM com stop loss.** Conta: balance 12973.95, equity 12928.68, margem usada 759.76, flutuante **-45.27**. Cada movimento de **1,00 USD** no XAUUSD vale **21 USD** contra a conta. Nao ha nada a proteger a queda: o unico limite e o TP de cada uma.
+
+Nao mexo nisto. Fechar posicao e ordem que eu nao recebi. Se quiser que eu feche, diga o ticket ou diga "fecha as cinco".
+
+### 2. E confirmado que NAO foi o EA que abriu
+
+Os tres sinais batem certo: `reason: "Client"` em cada posicao (o EA marca `Expert`), a guarda a recusar entradas e o resumo a nao contar nenhuma:
+
+```
+23:09:17.313 [POSITION GUARD] XAUUSD | posicao MANUAL aberta no mesmo simbolo | nova entrada recusada | dir_manual=-1
+23:09:17.313 [SCANNER] BLOCK | CanOpen | XAUUSD
+23:09:55.319 [RESUMO] master=SIM | posicoes: 0 EA (+0.00 USD) + 2 manual | flutuante conta: -17.55
+23:12:19.871 [POSITION GUARD] XAUUSD | ... nova entrada recusada ...
+```
+
+Historico de posicoes fechadas desde as 21:00: **vazio**. O EA nao fez um unico trade hoje.
+
+### 3. Consequencia que trava o forward, e nao estava na lista
+
+Enquanto essas posicoes estiverem abertas, `EnableManualExposureGuard=true` faz o EA **recusar qualquer entrada em XAUUSD** (`[SCANNER] BLOCK | CanOpen`, medido 4 vezes entre 23:09 e 23:12). Ou seja: mesmo com o envelope corrigido e o bit ligado, **o XAUUSD nao arranca com posicao manual aberta**.
+
+As duas saidas: fecha as cinco, ou o forward corre sem XAUUSD. Desligar `EnableManualExposureGuard` seria pior — empilharia risco do EA em cima de 0,21 lote ja aberto.
+
+### 4. A folha do F7, exacta (D-225 registado em DECISOES.md)
+
+Quatro campos, nos **dois** graficos. Nomes exactos, como aparecem no F7:
+
+| Campo | Agora | Mudar para | Porque |
+|---|---|---|---|
+| `RiskPerTradeUsd` | 1.0 | **5.0** | 0,01 lote x 480 pts = 4,80 USD; 5,0 da margem |
+| `MaxRiskPerTradeUsd` | 1.1 | **8.0** | cobre stop ate 800 pts no lote minimo |
+| `MaxDrawdownPercent` | 30.0 | **6.0** | Q-017 exige <= 6.0 (o G9 foi fechado com 6.0) |
+| `EnableStoplessEntry` | true | **false** | B7: a ordem sairia sem SL |
+
+Custo: risco por trade passa de 1,00 para ~5,00 USD = **0,039% da banca**. Continua 13x abaixo do tecto `RiskPercent=0.5` (64,87 USD). Mas o orcamento diario e **10,37 USD**, portanto **duas perdas fecham o dia**. Se quiser mais trades por dia, o numero a subir e o orcamento, nao o risco.
+
+### 5. Ordem obrigatoria (nao inverter)
+
+1. **F7 no `chart03.chr` (XAUUSD)** — os 4 campos **e** marcar "Permitir negociacao algoritmica". Este e o grafico que esta **so leitura** desde as 20:50 (`mql=0 code=3`, confirmado as 23:13:29). Fazer primeiro porque hoje nao executa nada: se a recarga correr mal, nada se perde.
+2. **F7 no `chart01.chr` (EURUSD)** — os 4 campos. Este e o **mestre** e e quem realmente executa o XAUUSD (`suite via mestre=108460432369808`). Fazer depois do `chart03`, para a suite nunca ficar sem nenhuma instancia com permissao.
+3. **Fechar as cinco posicoes manuais** (ponto 1) ou decidir que o forward corre sem XAUUSD.
+4. Esperar um `[START]` limpo e confirmar `[SAFETY] DailyDD=6.00%`.
+5. **So entao** declarar a janela de 30 dias (D-224).
+
+Se inverter o passo 5, a janela fica ancorada numa configuracao que ainda nao opera, e qualquer alteracao posterior repoe os 30 dias a zero (D-139/D-141).
+
+### 6. Uma coisa que nao sei explicar e fica aberta
+
+O freio de drawdown devia estar a actuar e nao esta. `Enterprise/SafetyManager.mqh:149` faz `m_limits.max_daily_drawdown = MaxDailyLossPercent` = **0,08%**, e a equity esta **0,35%** abaixo do pico (12 973,95 -> 12 928,68). Nao ha uma unica linha de bloqueio por DD entre 22:50 e 23:13 — so MTF, TREND BUY e CanOpen. Ou o freio nao e avaliado neste caminho, ou le um pico que nao vejo. Passei ao ALFA como P-225-B.
+
+Isto importa: se o freio de DD nao actua, o unico travão real da conta e o orcamento diario por P/L fechado — e as cinco posicoes manuais nao contam para ele (`dia fechado: +0.00` com `flutuante conta: -45.27`).
+
+### 7. O que eu fiz e o que nao fiz
+
+Fiz: medi, registei a sua autorizacao em **D-225**, passei o **R-009** a AUTORIZADO, e escrevi esta folha. Nao fiz: nenhuma alteracao em inputs, fontes, ordens ou templates. **Nao usei `chart_add_expert` nem `chart_apply_template`** — a regra das 20:25 continua de pe, porque a via MCP repoe os defaults compilados dos parametros omitidos e foi ela que derrubou o bit.
+
+`GATE_REAL` continua **3 de 12**. `md5_ok=false` (7CFE503E...). Frota **2 de 13**.
+
+
+- **estado:** INFORMATIVO | 26/11 23:16 | DESCONHECIDO

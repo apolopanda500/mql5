@@ -1,8 +1,8 @@
-# gateway-start.ps1 - manter o gateway de IA (9011) vivo, em MODO LEITURA
+# gateway-start.ps1 - manter o gateway de IA (9027) vivo, em MODO LEITURA
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\gateway-start.ps1
 #
-# Idempotente: se a porta 9011 ja estiver a ouvir, sai sem fazer nada.
+# Idempotente: se a porta 9027 ja estiver a ouvir, sai sem fazer nada.
 # Serve para a tarefa agendada XAU_AI_PRO_GatewayKeepalive (cada 5 minutos):
 # se o gateway morrer (reboot, crash, terminal fechado), volta sozinho.
 #
@@ -16,9 +16,9 @@ $ErrorActionPreference = 'Stop'
 $appRoot = 'C:\Users\Micro\AppData\Roaming\MetaQuotes\Terminal\D0E8209F77C8CF37AD8BF550E51FF075\MQL5\Files\XAU_AI_PRO'
 $python  = Join-Path $appRoot '.venv\Scripts\python.exe'
 $logDir  = Join-Path $appRoot 'logs'
-$logOut  = Join-Path $logDir 'gateway_9011.out.log'
-$logErr  = Join-Path $logDir 'gateway_9011.err.log'
-$porta   = 9011
+$logOut  = Join-Path $logDir 'gateway_9027.out.log'
+$logErr  = Join-Path $logDir 'gateway_9027.err.log'
+$porta   = 9027
 
 if (-not (Test-Path -LiteralPath $python)) {
    Write-Output "RECUSADO: python do .venv nao encontrado em $appRoot"

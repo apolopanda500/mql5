@@ -374,3 +374,16 @@ do fonte - foi exactamente esse engano que se corrigiu no D-051.
 alteracao de codigo, provar no log do job qual versao correu:
 `[VERSION] vX.Y.ZZZ`. Um job que mostra uma versao anterior a alteracao nao
 mede a alteracao - foi o achado central do D-051.
+
+
+---
+
+## 11. Conta real autorizada (D-207, 22/11 20:11)
+
+Bloco **acrescentado**: nada do que esta escrito acima foi alterado, incluindo a regra 3 da §5 (`Nunca conta real`) e a §9.4 - ficam como registo do que valia **ate' 22/11/2026 20:11**.
+
+- O **DONO** autorizou por escrito o uso da conta real a partir de 22/11/2026 20:11. Conta: **XM Global Limited**, `XMGlobal-MT5 14`, login `391773676`, hedging, USD. Registo: `DECISOES.md` `D-207`.
+- A regra 3 da §5 le-se, a partir daqui, assim: **nunca conta real sem pedido datado do DONO**. O pedido existe desde 22/11 20:11.
+- O `GATE_REAL` (12 criterios) deixa de ser condicao de permissao e passa a ser **placar de prontidao**: continua medido, continua **3 de 12**, e nenhum item muda de cor por autorizacao.
+- Nao muda mais nada: risco continua exclusivo do DONO; guardas de risco continuam no lugar; `push` e CodeBase continuam proibidos; um agente por vez a reanexar e a compilar (§5.5/§5.6).
+- Ordem real: ato **individual**, **explicito** e **registado** (ticket, preco, hora) no canal. Nunca em laco, nunca por rotina.

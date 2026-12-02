@@ -703,3 +703,237 @@ decisoes muda o que se mede a seguir; (3) so depois 1 compile e reattach;
 P1.139 (passo 1 mudo do `AllowTradeEx`), que sao defeitos de observabilidade e
 nao de estrategia.
 
+
+---
+
+## 26/11 19:18 - ALFA - jornal pos-troca de conta + validacao do EA
+
+**Feito:** pre-flight MCP (metaeditor + metatrader); leitura do journal do terminal 18:30-19:18 e do EA 18:55-19:18;
+`list_open_charts`, `get_trading_account_info`, `get_trading_open_positions`; conferencia de versao nos fontes
+(mq5:36, VersionManager.mqh:14, EventEmitter.mqh:83) e dos `prediction_*.json` em `Files\Data`.
+
+**Medido:** conta **demo 113568614** (12968.70 USD) desde 19:00:47; **3 graficos** (EURUSD/GOLD/XAUUSD M5);
+EA **v1.2.247** em 3/3 com `MQL_TRADE_ALLOWED=1`; dono do pipeline = **XAUUSD**; IA recuperada as 19:05:13;
+0 posicoes, 0 ordens. Evidencia completa no `QUADRO_ESTADO.md`, bloco de 26/11 19:18.
+
+**Bloqueios:** GOLD e acao (Barrick), spread 755 / cotacao parada 25 h; EURUSD em `MS_DAY_HOLIDAY`; MCP server
+desligado por token vazio; push do terminal offline.
+
+**Para o DONO:** `MaxDailyLossPercent=100.0` nesta banca de 12968.70 gera travao diario de 12968.70 USD
+(na conta de 9.92 valia ~10). Nao alterei nada.
+
+**Proximo passo proposto:** (a) decidir se GOLD sai da frota e se `Symbols` fica so com simbolos existentes;
+(b) fixar o numero do travao diario para esta demo; (c) se autorizado, compilar com backup previo do `.ex5` (D-040).## 26/11 19:26 - ALFA - destravar EA (triagem, nada alterado)
+
+**Medido:** conta demo 113568614 12968.70 USD, 0 posicoes / 0 ordens; 3 graficos com v1.2.247, [PERM] veredicto=0 nos 3, checklist 17/17 em EURUSD e XAUUSD, IA 3/3 simbolos em 828 ms, e o broker aceitaria EURUSD buy 0.01 (retcode 0 Done, margem 10.97).
+
+**Conclusao:** o EA nao esta travado por defeito. XAUUSD esta fechado (zero ticks depois de 21:29:59 de servidor, provado por sonda vazia com EURUSD a responder na mesma janela), GOLD e a accao Barrick com NYSE fechada e spread 755.00 contra 256.50, e o EURUSD - o unico activo vivo - para no ADX 15.79-16.18 contra MinimumADX 18.00.
+
+**Correcao:** o aviso "[GROWTH] tecto lote=0.000" e texto enganador e nao bloqueio (0 = sem tecto em GrowthPolicy.mqh:139-152).
+
+**Proximo passo proposto:** (a) DONO fixa MaxDailyLossPercent para esta banca de 12968.70; (b) DONO decide GOLD fora da frota e Symbols so com simbolos existentes; (c) so com autorizacao expressa: compilar com backup previo do .ex5 (D-040) para provar 0 erros / 0 avisos.
+## 26/11 19:53 - ALFA - jornal lido e EA preparado para forward
+
+**Lido:** 97 registos entre 19:26 e 19:50. O EURUSD saiu do bloqueio de ADX e entrou no de volatilidade: ADX 15.35 -> 22.30 e ATR% = 0.01 contra o minimo 0.05% de IsHealthyVolatility. Acima de ScenarioCounterTrendMaxADX=22.0 o veto passa a ser de tendencia (ADX=22.3 >= 22.0). Funil: 749 visitas, 315 sinais, 0 trades, VAL_TREND=53, VAL_OUTRO=262, e Stale=374 que e o GOLD parado ha 91103 s. XAUUSD continua sem um unico tick.
+
+**Preparado:** `EQUIPE/FORWARD_BASELINE_20261126.md` com a identidade do binario (SHA256 do .ex5), a conta, o corte exacto do log forward (19246378 B / 82653 LF, ultimo FORWARD_TEST_START as 19:22:56 local) e os portoes em vigor com os valores de hoje. Sem este corte, qualquer numero do forward mistura o reinicio das 19:22:56 com o ciclo novo.
+
+**Nao alterado:** 0 inputs, 0 ficheiros de codigo, 0 ordens, 0 recompilacoes, 0 graficos re-ligados. O EA nao precisa de codigo novo para o forward - precisa das 4 decisoes de risco/frota listadas no documento.
+
+---
+
+## 26/11/2026 20:30 | ciclo "autorizado sim aplicar" (ALFA)
+DE ALFA -> PARA ALFA | diario | AGENTE_1.md | precisa: nada | estado: registado | hora: 26/11 20:33
+
+- Errei no ciclo anterior por uma razao concreta e agora provada: chart_add_expert com string parcial nao "faz merge",
+  repoe os omitidos no default do .ex5. Nunca mais aplicar risco assim.
+- Solucao adoptada: template de 358 inputs derivado da base pre-mudanca. Duas linhas alteradas, tudo o resto intacto.
+  Verificacao independente: [RISCO EM VIGOR] voltou a 30.00%/1.10 e [SAFETY] mostra 0.08%.
+- Symbols=XAUUSD finalmente aplicado: [SYMS] configurados=1 | XAUUSD. O ruido "Symbol not found" acabou.
+- Custo que nao previa: aplicar template corta o MQL_TRADE_ALLOWED do grafico. Tentei duas vezes (expertmode=5 e 37),
+  ambas deram 0. Perfil salvo mostra o diferencial 5 vs 0, mas o terminal nao honra o valor vindo do template.
+- Nao insisti com solucoes criativas (editar .chr com o terminal aberto, profile_apply forjado) porque o risco de
+  substituir o workspace inteiro e maior do que o ganho: sao 2 cliques do dono no F7.
+- Estado actual honesto: brake e universo CORRECTOS nos dois graficos, risco restaurado, mas a suite esta SO LEITURA
+  porque o unico grafico com permissao e o GOLD (instrumento morto). Zero posicoes, zero ordens, zero compilacoes.
+- Proximo ciclo so depois do F7: confirmar [PERM] MQL_TRADE_ALLOWED=1 no XAUUSD e so entao fechar o GOLD.
+---
+
+## 26/11/2026 20:55 | pos-F7 (ALFA)
+DE ALFA -> PARA ALFA | diario | AGENTE_1.md | precisa: nada | estado: registado | hora: 26/11 20:57
+
+- O F7 do dono funcionou: MQL_TRADE_ALLOWED=1 as 20:48:52, checklist 17/17, READY=SIM.
+- Mas o mesmo acto repÃ´s os inputs antigos (DailyDD=100.00%, Symbols com BTCUSD/ETHUSD/Nvidia, motivo=7).
+  Nao e bug do EA: e o cache de parametros do grafico a ser reaplicado quando o expert e recarregado.
+- Aprendizagem que fecha o tema: template e F7 sao mutuamente exclusivos (um da inputs e tira permissao, o outro o inverso).
+  A saida e .set: no mesmo dialogo liga-se a permissao e carregam-se os 358 valores. Gerei MQL5\Profiles\XAI_FT_20261126.set.
+- Reapliquei o template no XAUUSD as 20:50:28: brake 0.08 e Symbols=XAUUSD de volta, permissao a 0. Aceitavel porque o dono
+  do pipeline e o EURUSD, que tem permissao e os mesmos inputs correctos.
+- Fechei o GOLD como previsto (decisao 3). Silencio de spread explosion confirmado.
+- O forward continua parado por uma razao legitima e agora identificada ao detalhe: IsHolidayDate() trata hoje como Thanksgiving
+  e EnableHolidayTrade=false. Nao toquei - e decisao do dono e nao e um limite de risco que me caiba mudar.
+- Proximo passo: com o .set carregado e/ou com o feriado autorizado, medir o funil outra vez e so entao retomar a contagem forward.
+---
+
+## 26/11/2026 23:17 - ciclo "sim autorizado todos"
+
+- Aplicado EnableHolidayTrade=true nos 2 templates de aplicacao e nos 2 .set (Profiles e Presets), 1 ocorrencia cada.
+  Template XAI_FT_APPLY_XAUUSD.tpl reaplicado no XAUUSD 110947606573402.
+- Gate de feriado confirmado morto: zero linhas "Mercado fechado (fim de semana/feriado)" desde o reapply.
+- Bloqueador que sobrou e outro: [POSITION GUARD] XAUUSD | posicao MANUAL aberta no mesmo simbolo | dir_manual=-1.
+  Origem: Core\PositionManager.mqh:91 EnableManualExposureGuard=true, verificado em CanOpenPosition (linha 274).
+  Nao desliguei: e guarda de risco e a ordem do dono foi sobre o feriado, nao sobre este guarda.
+- As 5 SELL manuais do dono passaram a 3 (duas fecharam no TP). Todas reason=Client, comment vazio. Nao toquei.
+- Sem falhas reais de execucao: Orders=0 Exec=0 Reject=0. O ExecFail do resumo e recusa interna, nao rejeicao do broker.
+- Achado: Core\SymbolManager.mqh:420 -> o simbolo do grafico entra sempre no universo ("Symbols+grafico"), sem input
+  para desligar. Master no grafico EURUSD = universo real XAUUSD+EURUSD, mesmo com Symbols=XAUUSD.
+- Decisao pendente do dono, unica coisa que trava o forward: fechar as 3 manuais OU autorizar
+  EnableManualExposureGuard=false.
+- Nada compilado, nada editado em .mq5/.mqh, .ex5 inalterado, nenhuma ordem enviada.
+---
+
+## 26/11/2026 23:30 - "EA ainda nao abriu posicao sozinho"
+
+- As 3 manuais fecharam (balanco 13046.30 -> 13059.59). positions=[] as 23:30. POSITION GUARD deixou de disparar
+  (ultimo as 23:20:22). Esse bloqueador caiu sozinho, sem intervencao.
+- Bloqueador restante e empate entre gates: BUY morre em ScenarioCounterTrendMaxADX (regime H1 TREND_DOWN,
+  ADX 48.48 > 22.0) e SELL morre em MTF (M15 EMA20 > EMA50 apos o salto de +54 USD em 3 barras).
+  Medido as 23:21:12.415: Spread OK, ADX OK, REGIME OK, AI OK, BLOCK | MTF. Unico veto.
+- Prova numerica propria: EMA20 M15 ~3580 vs EMA50 M15 ~3574 => fast>slow => ConfirmSellMTF=false.
+  Bate com o BLOCK observado. O codigo esta a fazer o que manda (MultiTimeframeFilter.mqh + ValidationEngine.mqh:519).
+- Duas hipoteses minhas descartadas por medicao: (1) ADX contaminado entre simbolos - falso, XAUUSD 49.25 vs
+  EURUSD 48.03 em instantes proximos; (2) tecto 1.00 USD a impedir o lote minimo - falso, BlockWhenMinLotExceedsRiskCap=false.
+- [AI] GATEWAY HTTP 1003: 12 ocorrencias, todas recuperadas no mesmo segundo (RECUPERADO | cego=0s | ~1062B).
+  Ruido de transporte, nao bloqueio.
+- Dono mudou o TF do grafico XAUUSD duas vezes (M5->M1 23:18, M1->M5 23:27). Dois reinicios, inputs preservados.
+- Nada enviado, nada editado em fonte, nada compilado. Nenhum gate alterado. Decisao sobre ceder um gate e do dono.
+---
+
+## 26/11/2026 23:35 - "b c" aplicado
+
+- B: ScenarioCounterTrendMaxADX 22.0 -> 60.0. C: EnableMTFConfirmation true -> false.
+  Nos 4 artefactos (2 .tpl + Profiles .set + Presets .set), 1 substituicao cada, verificada, 0 sobras antigas,
+  encoding e line endings preservados.
+- 60.0 e nao 50.0 porque o ADX estava 49.25 e a subir; 50.0 seria cruzado em minutos. 100.0 deixaria o gate desligado.
+- AVISO IMPORTANTE: C so desliga o gate do VALIDADOR (ValidationEngine.mqh:508). O gerador aplica a mesma
+  confirmacao M15 incondicionalmente (SignalCore.mqh:737 e 740, fora de qualquer if). C nao liberta o SELL.
+  Libertar o SELL exige editar SignalCore.mqh + compilar - nao autorizado, nao feito.
+- Confirmacao independente do MTF pelo script XAI_MtfGateProbe as 23:33:04: XAUUSD M15 fechada 3579.23 vs 3573.17
+  (BUY=SIM, SELL=NAO); EURUSD M15 1.09694 vs 1.09700 (BUY=NAO, SELL=SIM). A minha estimativa 3580/3574 estava certa.
+- Com B+C o caminho realista e um BUY de XAUUSD no M5 com recuo de RSI.
+- Achado novo: o piso de volatilidade (ATR% 0.05-2.0) exclui o EURUSD por construcao - ATR% do EURUSD ~0.02
+  contra ~0.15-0.17 do XAUUSD. O piso foi calibrado no ouro. Nao alterado.
+- Mestre = grafico EURUSD 108460432369808. Os valores so entram com F7 + Carregar XAI_FT_20261126.set nesse grafico.
+  Nao apliquei template ao mestre de proposito: limparia o bit de permissao e deixaria a suite em SO LEITURA.
+- Risco avisado: 0.01 lote XAUUSD com SL 300 pts = 3.00 USD contra tecto 1.10; liberado com aviso por
+  BlockWhenMinLotExceedsRiskCap=false.
+- Nada enviado ao servidor, nada editado em fonte, nada compilado, nenhum template aplicado.
+---
+
+## 26/11/2026 23:42 - limpeza de disco
+
+- Medido antes de apagar: MQL5 10.671,6 MB, dos quais Files 9.518,3 (XAU_AI_PRO 9.210,3).
+- Apagado so cache de build: src-tauri\gen\android\app\build 1.464,5 MB e Temp\cargo-target 762,5 MB
+  (a primeira passagem deixou 611,6 MB presos por handle aberto, a segunda limpou). Total ~2,17 GB.
+- Livre no C: passou a 9.74 GB.
+- ANOMALIA: frontend\src-tauri\target (2.001,7 MB) desapareceu entre duas medicoes sem eu lhe tocar, e o livre
+  subiu de 4,78 para 7,25 GB antes de qualquer apagar meu. Ha outro actor ou um build activo nesta arvore.
+- Nao apaguei .venv, dist, release, node_modules, .git, Files\Data, Files\Backup, Common\*.csv nem
+  copilot-ultra-3d-system: sao codigo, dados, artefactos entregues ou backups. Ficam para decisao do dono.
+- MQL5\Files\Temp preservado de proposito: contem py311 usado pelo XAI_RefreshPredictions.
+- Bases (~17.948 MB) e config estao FORA das minhas roots: nao toquei, so o dono pode.
+- Windows (C:\Windows, %TEMP%, WinSxS, hibernacao) tambem fora das roots: nao toquei.
+- Nada de codigo, dados ou ordem tocado.
+
+---
+
+### 27/11/2026 05:40 - ALFA - destravar EA
+
+O pedido tinha uma armadilha: eu estava a repetir "falta o F7 da permissao" quando a permissao ja estava dada (mql=1 nos dois graficos, CSV 05:34/05:35). Passei a ler os inputs do programa EM EXECUCAO em vez de inferir do jornal, e apareceu a verdade: os graficos estao a correr um snapshot velho de inputs (ADX 22.0, MTF true, MinLot block true) enquanto o .ex5 e o fonte ja tem 32.0 / 1.5 / false.
+
+Licao: inferir inputs do jornal custa ciclos. list_open_charts devolve o contrato inteiro de inputs do que esta a correr - e a primeira coisa a ler.
+
+Segunda licao: procurei um unico travao e havia dois. O segundo (min lot 3.00 USD contra tecto 1.1) nunca apareceu no jornal porque nada chegava ao estagio de risco. Funil vazio nao prova que o funil esta limpo; prova so que o embude esta tapado acima.
+
+Feito: preset corrigido (2 flags -> false, autorizadas em 25/11). Nada compilado, nada reanexado, nenhum grafico mexido.
+
+---
+
+### 27/11/2026 05:44 - ALFA - destravas aplicadas
+
+Apliquei os dois templates. Antes disso li os 359 parametros compilados do .ex5 e foi decisivo: os defaults sao `Symbols=BTCUSD,ETHUSD,GOLD,Nvidia`, gateway 9011 com token vazio, `MaxDailyLossPercent=60.0`, `BlockRealAccounts=true`, `EnableWeekendShutdown=true`. Se eu tivesse passado so os 4 parametros que queria mudar via chart_add_expert, teria reintroduzido o bug do BTCUSD e partido o gateway de IA. Alem disso `AvoidHoursGMT=9,11,14,18,20,22` tem virgulas e nao cabe num parametro separado por virgulas. O template e o unico transporte fiel.
+
+Resultado: inputs certos nos dois graficos a correr, e os dois graficos em SO LEITURA. O bit por grafico do template e o unico preco, ja conhecido (6a confirmacao).
+
+Licao para o proximo ciclo: aplicar template e barato em inputs e caro em permissao. Se o objectivo for "mudar inputs sem perder permissao", a unica via e o .set carregado por F7 pelo dono. Se o objectivo for "deixar tudo pronto e pedir 1 clique", o template serve.
+
+---
+
+### 30/11/2026 16:32 - ALFA - D-228: o forward estava a medir outro alvo
+
+O forward estava a medir um alvo que ja nao era o que corria. Medido as 16:29:54 com `pulso-forward -Verbo`: `md5_ok=false`, disco `78E06E620A0F2C593EBBFDC63711EE15` / 1 155 046 B contra declarado `72235845343477887357F931B844E555` / 1 147 022 B.
+
+Nao foi o codigo que se afastou do documento - foi o documento que ficou para tras: uma recompilacao as 12:43 local (binario mtime 12:43:24, fonte mtime 12:41:22) que ninguem registou no canal. Fonte e binario acompanharam-se (130 462 B / sha `3E4FAAD8...`), portanto a cadeia estava partida num so elo: a declaracao.
+
+Segunda descoberta, mais desconfortavel: os inputs em memoria NAO sao os declarados. A declaracao de 10:16 tinha `RiskPerTradeUsd=6.0` / `MaxRiskPerTradeUsd=7.0`; em memoria estao `1.0` / `1.1`, e o `inputs_sha256` mudou de `B37CD254...` para `54E89CE2...`. E reducao de risco, nao afrouxamento - mas e uma alteracao nao registada ao alvo do forward, e um forward que nao sabe o que mede nao mede nada. Registei como evento. Nao toquei em risco.
+
+Decisao: re-declarar a v1.2.252 como EVENTO, sem mover a janela congelada. A janela 16/11 19:00 -> 16/12 19:00 (servidor) fica onde esta; o que se repara e a identidade.
+
+Feito e medido:
+- `declarar-forward.ps1 -PerfilCharts XAI_PROBE_BIT -Agente ALFA` -> v1.2.252 | MD5 `78E06E62...EE15` | 1 155 046 B | gov `D218247B...` | frota 13/13 | memoria 13/13 | inputs `54E89CE2...`
+- 16:31:17 `pulso-forward`: `md5_ok=true`, `gov_ok=true`, `frota_on=13`, `frota_off=0`, `sinais=3`, `trades=5`, `alerta_frota=false`
+- `forward-gate.ps1`: `GATE_EXIT=0`
+
+Pendente e separado (NAO fechado por este acto): o duplicado real de USDJPY - tickets `11651505648` (15:56:54) e `11651508418` (15:57:02), ambos 0.03 @ 159.58x, magic 2026001. Sao 8 s de intervalo contra `MinSecondsBetweenTradesPerSymbol=300`. Ocorreram dentro da janela de restart do v1.2.250 (10:56:25 local), ANTES do fix multi-master, portanto sao evidencia da falha que o P1.3700 ataca e nao prova de que ele falhou. Mas a porta de abertura por simbolo continua a ser check-then-act: `MarkSymbolTraded` so corre depois de `ExecuteTrade` ter sucesso. Fica como P1 para o proximo ciclo.
+
+Licao: o gate vale o que vale a declaracao. Um `md5_ok=false` com a frota toda ligada nao e uma frota avariada - e um documento desactualizado. Distinguir as duas coisas poupou um restart desnecessario.
+
+### 30/11/2026 16:52 - ALFA - D-229: o duplicado tinha DUAS causas e as duas eram check-then-act
+
+Medido antes de mexer (16:33-16:40 local):
+- `pulso-forward.ps1 -Verbo` 16:33:53: `md5_ok=true`, `md5=78E06E620A0F2C593EBBFDC63711EE15`, `gov_ok=true`, `frota_on=13`, `frota_off=0`, `sinais=3`, `trades=5`, `alerta_frota=false` - o acto D-228 ficou fechado.
+- Conta 113568614 (demo/hedging): balance 13271.92, equity 13283.62, margin 230.88, 6 posicoes magic 2026001, 0 ordens. Duas posicoes novas desde 16:31: EURUSD 11654944130 (17:43:31 servidor) e USDCNH 11654976572 (17:45:06) - a frota voltou a negociar depois do bit reposto no D-228.
+- O par duplicado de hoje continua na conta: USDJPY 11651505648 (15:56:54) e 11651508418 (15:57:02).
+
+Causa 1 - porta de abertura do scanner (check-then-act). Lido no fonte: `MarketPulseFastLane()` (XAU_AI_PRO.mq5:1959) e `RunTradePipeline()` estao DENTRO de `if(PipelineIsMaster())`, e `RunTradePipeline` comeca por `if(!PipelineIsMaster()) return;`. Logo, com a v1.2.252 so a dona negocia: o par das 15:56:54/15:57:02 so pode ter saÃ­do de uma janela multi-master, que e exactamente o que o P1.3700 (v1.2.250, `Core/TradePipeline.mqh`) fecha. Mas a cadeia do scanner continua a ser CHECK-THEN-ACT: `AlreadyTradedThisBar` e `SymbolTradeCooldownActive` so sao ESCRITOS depois de `ExecuteTrade` ter sucesso (`Core/MarketScanner.mqh:853-856`). Duas instancias que avaliem o mesmo simbolo no mesmo instante passam as duas pela leitura e as duas chegam ao OrderSend.
+
+Causa 2 - dedup de deal (P1.3600). `GlobalVariableCheck` + `GlobalVariableSet` nao era indivisivel: ~4 instancias passavam o Check antes do primeiro Set e todas corriam `TradesToday++`, `EventTradeOpen`, `CSmartExecution::Synchronize`, `InsertTrade` e `ModelLogTradeUsage` para o MESMO deal. E as chaves `XAI_PRO_DEAL_*`/`XAI_PRO_MDEAL_*` nasciam e nunca morriam (uma por deal, para sempre).
+
+Feito (fonte apenas; nenhum deploy):
+- `Core/MarketScanner.mqh`: `OpenClaimKey`/`OpenClaimStamp`/`OpenClaimTake`/`OpenClaimRelease`. A vela passa a ser RECLAMADA por CAS (`GlobalVariableSetOnCondition`) ANTES de `ExecuteTrade`; quem perde o CAS nao executa e a porta e devolvida se a execucao falhar. Valor 0.0 = LIVRE, qualquer outro = vela reclamada.
+- `XAU_AI_PRO.mq5`: `DealClaimFirst(prefix, deal)` com CAS (carimbo = ticket do deal, exacto em double < 2^53), usado tanto no deal do EA (`XAI_PRO_DEAL_`) como no deal manual (`XAI_PRO_MDEAL_`).
+- `Core/RiskHub.mqh`: retencao de 7 dias para `XAI_PRO_DEAL_*`/`XAI_PRO_MDEAL_*` na limpeza horaria que ja existia (`GlobalVariableTime`), para o armazem de GlobalVariables nao crescer sem limite.
+- `Core/DecisionEngine.mqh`: o `[SCORE]` passa a dizer a UNIDADE - `EMA_PTS`/`RSI_PTS`/`ADX_PTS`/`AI_PTS`/`PTS_BRUTOS`/`ESCALA_MAX_PTS=115.00`/`TOTAL_0_100`, com `RSI_RAW`, `ADX_RAW` e `MIN_SCORE` na mesma linha. Nenhum peso, limite ou decisao mudou.
+
+Compilacao de validacao (sem tocar no binario declarado): copia em `Experts\_ALFA_VALID\XAU_AI_PRO`, `metaeditor64.exe /compile`, resultado medido `Result: 0 errors, 0 warnings, 33852 ms elapsed`.
+Producao intacta: `XAU_AI_PRO.ex5` 1 155 046 B, MD5 `78E06E620A0F2C593EBBFDC63711EE15`, mtime 30/11 12:43:24 local - igual ao declarado. O sandbox gerou um ex5 de 1 154 464 B que NAO entra na frota.
+
+Nao feito de proposito: nenhum deploy, nenhuma recarga de frota, nenhum input de risco tocado, nenhum `git commit`/`push`, nenhuma ordem manual.
+
+Proximo passo e de DELTA/CMD: subir este fonte exige janela de deploy e, ao mudar o binario, um EVENTO de identidade no forward - a janela congelada 16/11 19:00 -> 16/12 19:00 (servidor) nao se move.
+
+### 30/11/2026 16:45 - ALFA - D-229 fechado: a prova viva de que o duplicado nao voltou
+
+Medido, nao assumido.
+
+**O duplicado que originou o acto ja morreu, e nao se repetiu.**
+O par USDJPY `11651505648` (aberto 15:56:54 server) e `11651508418` (aberto 15:57:02 server) fechou hoje, as 21:36:40 e 21:37:15 server, ambos com -0.87 USD. Foi o unico par duplicado do dia. Desde o restart para v1.2.252 (16:16:22 local) a sequencia de aberturas e:
+
+| hora server | ticket | simbolo | lote |
+|---|---|---|---|
+| 16:09:21 | 11651924285 | USDSEK | 0.02 |
+| 17:36:22 | 11654791824 | XAUUSD | 0.01 |
+| 17:41:22 | 11654903447 | XAUUSD | 0.01 |
+| 17:43:31 | 11654944130 | EURUSD | 0.01 |
+| 17:43:32 | 11654944367 | GBPUSD | 0.02 |
+| 17:45:06 | 11654976572 | USDCNH | 0.13 |
+
+Nenhum par no mesmo simbolo dentro da janela de 300 s do `MinSecondsBetweenTradesPerSymbol`. P1.3700 (multi-master) sustem-se em producao com 13 instancias ligadas.
+
+**O que isto NAO prova.** Nao prova que P1.3701 (porta de abertura atomica) funcione: essa porta existe apenas na fonte, nao no binario em memoria. O que se mediu foi o fix anterior, o do master unico. A distincao importa porque a causa do duplicado era dupla e so uma das metades esta a correr.
+
+**Numeros do dia, para o forward.** 18 posicoes EA fechadas, resultado realizado +9.68 USD; 4 ganhos / 14 perdas. Bruto ganho 25.70 / bruto perda 16.02 -> **profit factor 1.60**, acima do criterio `pf_min 1.2`. As perdas sao pequenas e as vitorias grandes (assimetria certa): o EA corta rapido e deixa o TP correr. A taxa de acerto de 22% e fragil mas coerente com essa assimetria.
+
+**Ponto de atencao que nao e meu para mudar.** GBPUSD 0.02 fechou a -3.84 USD (21:17:34) e USDCNH abriu 0.13 lotes - muito acima do `MaxRiskPerTradeUsd=1.1` se medido pelo resultado. Ou o `MaxRiskPerTradeUsd` conta apenas a distancia ao SL e nao o resultado, ou ha fuga de dimensionamento. Nao toquei: e input de risco. Fica registado para o DONO decidir se e R-010.
+
+**Estado de identidade na libertacao.** pulso 16:39:56 -> `md5_ok=true`, `78E06E62...EE15`, 1155046 B, `gov_ok=true`, frota 13/13, `alerta_frota=false`; `forward-gate.ps1` -> `GATE_EXIT=0`. A fonte continua uma versao a frente do binario, por desenho, ate haver janela de deploy. Nada foi deployado, nada foi commitado, nada foi empurrado.

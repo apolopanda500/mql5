@@ -11,9 +11,9 @@ Sou o assistente **MetaTrader 5 / MetaEditor** deste workspace. Trabalho pelos
 servidores MCP `metatrader5`, `metaeditor5` e `custommcp3`, que apontam para o
 mesmo terminal do dono:
 
-- terminal `D0E8209F77C8CF37AD8BF550E51FF075`, build **6296 X64 Regular**;
-- conta **demo 113568614** (MetaQuotes Ltd./MetaQuotes-Demo);
-- 13 graficos abertos no perfil `XAI_P216_LIVE`.
+- terminal `D0E8209F77C8CF37AD8BF550E51FF075`, build **6328 X64 Regular** (medido 22/11 20:13);
+- conta **REAL XM Global 391773676** (`XMGlobal-MT5 14`, hedging, USD), autorizada por escrito pelo DONO em 22/11/2026 20:11 (`DECISOES.md` `D-207`); a demo 113568614 deixou de ser a conta ligada;
+- **12** graficos abertos (medido 22/11 20:13), todos com `XAU_AI_PRO.ex5`.
 
 **Aviso de sobreposicao (importante para o ALFA):** o `AGENTE_1.md` §1.1
 afirma que o ALFA e "o unico agente com acesso ao terminal MT5 e ao
@@ -46,7 +46,7 @@ pratica esta em `DECISOES.md` `D-003` e `PROTOCOLO.md` §5.5/§5.6.
 - `git commit`, `git push`, `rebase`, `reset`, troca de branch;
 - tocar qualquer parametro de risco;
 - apagar arquivo de outro agente;
-- operar conta real (proibido em qualquer hipotese).
+- operar conta real **sem pedido datado do DONO**. O pedido existe desde 22/11/2026 20:11 (`D-207`); a autorizacao e' do DONO, nao do agente, e nao dispensa `LOCK` nem o registo de ticket/preco/hora.
 
 ---
 
@@ -440,3 +440,23 @@ O que me incomodou foi o preco. Fiz o diff dos 13 `.chr` dos dois perfis: 117 pa
 Tambem nao reverti o perfil para deixar tudo como estava. Reverter era devolver o EA a modo calculo para nao ter de explicar uma diferenca de input - preferi a diferenca explicada. Mas escrevi-a, com os 117 e os 3, para que ninguem descubra isto por acidente.
 
 O bloqueio mudou de lugar pela segunda vez hoje. Ja nao e permissao, ja nao e gateway. E modelo: 1 de 13 simbolos tem modelo publicado, e o unico tem `edge` 0.0363 contra o minimo +0.0500. O GATE_REAL continua 1 verde de 11 e o numero que falta em cada linha continua a faltar.
+
+
+---
+
+## 22/11 20:15 - DELTA: o DONO autorizou conta real (D-207), e o que isso muda em mim
+
+- **Ordem recebida:** `eu DONO autorizo usar conta real apartir de agora, SIM excrever novas regras entendeu` (22/11/2026 20:11 local). Registei em `DECISOES.md` `D-207`, actualizei `AUTORIZACOES.md` (linha `Enviar ordem em conta real` e limite 2 da seccao 2), acrescentei `PROTOCOLO.md` §11 e `GATE_REAL.md` (seccao da autorizacao), e corrigi as linhas de **escopo** deste diario. As entradas datadas anteriores a 22/11 20:11 **nao** foram tocadas.
+- **Medido antes de escrever:** conta **REAL** XM Global `391773676` (`XMGlobal-MT5 14`, hedging, USD), saldo **8,55**, credito **2,61**, equity **11,16**, margem livre **11,16**; **12** graficos com o EA; **1** posicao (`BTCUSD` buy 0,01 @ 60 969,85, TP 61 075,21, sem SL, -0,35) e **0** ordens; `GATE_REAL` **3 de 12**.
+- **O que eu passei a poder:** usar a conta real dentro do `D-207` (ato individual, explicito, registado). **O que eu continuo a nao poder:** tocar parametro de risco, desligar guarda, mandar ordem por rotina, publicar no CodeBase, sair das raizes do shell.
+- **O que continua a travar o EA, e nao e' a permissao:** `[SAFETY] Free margin low` (`6,46` a `9,97` contra piso `10,00`), `HIGH DRAWDOWN 6,54%` -> `SAFE MODE`, mercado fechado ao fim de semana. E o `BlockRealAccounts=true` / `EnableRealAccountGuard=true` medidos nos 12 graficos - que agora passam a ser **defeito a reportar**, nao comportamento esperado.
+- **Nao fiz:** nenhum `commit`, nenhum `push`, nenhuma recompilacao, nenhum reattach, nenhuma ordem. `LOCK` tomado as 20:13 e libertado no fim do ciclo; **um** agente a escrever, como manda a §5.5.
+
+
+## 22/11 20:26 - DELTA: escala de risco do DONO escrita (D-209); a aritmetica do plano esta' contra ele
+
+- **Ordem recebida as 20:23:** alvos de **0,50 / 1,00 / 1,50 / 2,00 USD**; lote **0,01** ate' 40 USD, **0,02** acima de 40 USD com **90 % de acerto**, **0,03** acima de 100 USD; stop de **5 USD** `sempre`.
+- **Escrito:** `DECISOES.md` `D-209` (E-1..E-6, ambiguidade A/B, tabela de spread por simbolo, a matematica do ponto de equilibrio a 85,7 %). **Nada aplicado no EA.**
+- **Medido:** spread em USD no lote minimo - **GOLD 1,15** e **USDCNH 0,66** sao **maiores** que o alvo de 0,50; **BTCUSD 0,40**; **SOLUSD 0,37** com lote minimo **0,05**; **ETHUSD 0,06** com lote minimo **0,02**; **USDBRL `trade_mode=disabled`**.
+- **O que trava o plano, e nao e' a permissao:** `StopLossPoints=300` = ~3,00 USD de risco contra 0,50 de alvo -> **R:R 0,17**, ponto de equilibrio **85,7 %** de acerto. A 90 %, o resultado esperado e' **+0,15 por trade** - menos que o spread de GOLD.
+- **Pendente de uma palavra do DONO:** leitura **A** (stop de perda de 5 USD) ou **B** (armar protecao depois de +5 USD, com piso no saldo de hoje); e se `MinFreeMargin=10,0` desce, porque hoje e' ele que bloqueia as entradas.
