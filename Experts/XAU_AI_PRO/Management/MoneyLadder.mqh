@@ -345,6 +345,16 @@ void CheckMoneyLadder()
       if(alvoViavel > alvoUsd)
          alvoUsd = alvoViavel;
 
+      // 06/12/2026 - REGRA DO DONO: ao bater GrowthLockProfitTriggerUsd (2.00)
+      // o alvo SOBE para GrowthLockProfitExtendUsd (4.00) em vez de fechar aos
+      // 2. A trava de 0.50 USD acima da entrada e armada no mesmo instante,
+      // mais abaixo. O alvo nunca desce: so sobe para o valor estendido.
+      if(GrowthLockProfitActive() && profit >= GrowthLockProfitTriggerUsd &&
+         GrowthLockProfitExtendUsd > alvoUsd)
+      {
+         alvoUsd = GrowthLockProfitExtendUsd;
+      }
+
       // v1.2.16 - ALVO EM DINHEIRO EXECUTADO A MERCADO
       // O TP em preco nem sempre e executavel: com lote grande, LadderTpUsd
       // vale menos que o spread e a ordem e recusada ("invalid stops"), ou o
@@ -439,6 +449,22 @@ void CheckMoneyLadder()
       if(armUsd <= 0.0)
          armUsd = noiseUsd;
 
+      // 06/12/2026 - REGRA DO DONO: trava de lucro a 2.00 USD com 0.50 USD
+      // garantidos ACIMA da entrada, em TODOS os degraus (banca pequena
+      // incluida). Antes do gatilho nada muda: a posicao entra sem stop acima
+      // da entrada e a escada nao sobe nada.
+      bool   protegerLock = (GrowthLockProfitActive() && profit >= GrowthLockProfitTriggerUsd);
+      double lockGarantia = lockUsdBase;
+
+      if(protegerLock)
+      {
+         if(GrowthLockProfitTriggerUsd > 0.0 && GrowthLockProfitTriggerUsd < armUsd)
+            armUsd = GrowthLockProfitTriggerUsd;
+
+         if(GrowthLockProfitGuaranteeUsd > 0.0)
+            lockGarantia = GrowthLockProfitGuaranteeUsd;
+      }
+
       // A trava tambem nunca nasce dentro do ruido: usa o maior entre o valor
       // em dinheiro e a trava em ATR/pontos (mesma escala da v1.2.13).
       double lockMin = noiseDist * StoplessLockATRMult;
@@ -450,11 +476,28 @@ void CheckMoneyLadder()
       if(dLock > 0.0 && dLock < lockMin)
          dLock = lockMin;
 
+      // 06/12/2026: a trava de lucro a 2.00 USD usa SEMPRE a distancia que vale
+      // a garantia pedida (0.50 USD), nunca menos. So pode crescer com o piso
+      // de ruido acima, nunca encolher.
+      double dGarantiaUsd = MoneyToPriceDistance(symbol, volume, lockGarantia);
+
+      if(dGarantiaUsd > dLock)
+         dLock = dGarantiaUsd;
+
       bool lockOk = false;
 
       // v1.2.220 (23/11/2026) - D-223: na banca PEQUENA a escada nao arma
       // nem trava nada. So a MEDIA e a GRANDE tem stop de protecao.
-      if(protectStop && profit >= trigUsdBase && dLock > 0.0)
+      // 06/12/2026 - REGRA DO DONO: com a trava de lucro activa (gatilho 2.00
+      // USD), a posicao passa a ser protegida em TODOS os degraus. O gatilho da
+      // trava e o menor entre o do degrau e o pedido pelo dono.
+      double trigArmar = trigUsdBase;
+
+      if(protegerLock && (trigArmar <= 0.0 || GrowthLockProfitTriggerUsd < trigArmar))
+         trigArmar = GrowthLockProfitTriggerUsd;
+
+      if((protectStop || protegerLock) && profit >= trigArmar && dLock > 0.0)
+
       {
          // v1.2.212 (13/11/2026) - P1.3641: A TRAVA PASSA A ANCORAR NO PICO.
          // MEDIDO no journal de 13/11 (13 linhas [LADDER], 9 tickets): a trava
@@ -488,9 +531,9 @@ void CheckMoneyLadder()
          // que vale GrowthTierLockUsd (0.50 USD de lucro GARANTIDO).
          double pisoTrava = openPrice;
 
-         if(GrowthStopGoverned() && protectStop)
+         if(GrowthStopGoverned() && (protectStop || protegerLock))
          {
-            double dGarantia = MoneyToPriceDistance(symbol, volume, lockUsdBase);
+            double dGarantia = MoneyToPriceDistance(symbol, volume, lockGarantia);
 
             if(dGarantia > 0.0)
                pisoTrava = (type == POSITION_TYPE_BUY) ? (openPrice + dGarantia)
@@ -521,15 +564,17 @@ void CheckMoneyLadder()
       }
       // v1.2.69 (02/11/2026) - P1.55: esta armadura deixou de ser o "else" da
       // trava (ver nota acima). Se a trava for recusada, cai-se aqui.
-      if(protectStop && !lockOk && profit >= armUsd)
+      if((protectStop || protegerLock) && !lockOk && profit >= armUsd)
          {
             // v1.2.220 (23/11/2026) - D-223: na banca MEDIA/GRANDE a armadura
             // tambem garante GrowthTierLockUsd (0.50 USD) ACIMA da entrada.
+            // 06/12/2026: com a trava de lucro activa a garantia e a do dono
+            // (GrowthLockProfitGuaranteeUsd) e vale tambem na banca pequena.
             double bePrice = NormalizeDouble(openPrice, digits);
 
             if(GrowthStopGoverned())
             {
-               double dGarantiaArm = MoneyToPriceDistance(symbol, volume, lockUsdBase);
+               double dGarantiaArm = MoneyToPriceDistance(symbol, volume, lockGarantia);
 
                if(dGarantiaArm > 0.0)
                   bePrice = NormalizeDouble((type == POSITION_TYPE_BUY) ? (openPrice + dGarantiaArm)

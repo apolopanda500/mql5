@@ -1808,7 +1808,18 @@ input bool   BlockWhenMinLotExceedsRiskCap = false;  // 25/11 DONO: true -> fals
 // MaxRiskPerTradeUsd tem de ser postos a 3.00 em CADA grafico (F7) ou no .set.
 input bool   EnableMicroAccountRiskCap = true;   // piso de risco por operacao em conta micro
 input double MicroAccountMaxBalanceUsd = 25.0;   // saldo ate onde o piso de 1 USD por operacao vale
-input double MicroAccountRiskCapUsd    = 1.50;   // 25/11 DONO: 3.00 -> 1.50 (tecto por operacao = 20% do saldo 7.34)
+// 06/12/2026 - DECISAO DO DONO (opcao A): tecto por operacao em conta micro
+// 1.50 -> 9.00 USD. MEDIDO no journal de 06/12 23:12 (BTCUSD H1):
+// "[RISK] MIN_LOT_EXCEEDS_RISK_CAP | BTCUSD | lote minimo 0.010 | R=89431 pts |
+// risco 8.94 USD > teto 3.00 USD" - com qualquer tecto < 8.76 o lote minimo do
+// BTCUSD nunca cabe e TODA a entrada do simbolo e recusada (o SELL aprovado de
+// 23:20:31 morreu aqui, em silencio, por causa da janela do DiagGate).
+// O tecto nao foi para 8.94 a raspar: 9.00 deixa folga para o ATR subir (o 1R
+// de emergencia e 0.8 x ATR x 1.5 e muda com o mercado).
+// RISCO DECLARADO: 8.94 USD de perda minima por operacao contra um equity de
+// 8.55 USD - uma so entrada perdedora no lote minimo consome a conta. Isto e
+// um desbloqueio pedido pelo dono, nao um valor conservador.
+input double MicroAccountRiskCapUsd    = 9.00;   // 06/12 DONO opcao A: 1.50 -> 9.00 (BTCUSD min lot = 8.94)
 
 // Piso de risco por operacao em vigor (0 = fora da faixa micro ou desligado).
 double MicroAccountRiskFloor()
@@ -1877,7 +1888,7 @@ void DeclararRegimeDeRisco()
    double pctSaldo = (saldo > 0.0 ? 100.0 * risco / saldo : 0.0);
 
    PrintFormat("[RISCO EM VIGOR] regra=%s | risco por trade=%.2f USD (%.3f%% do saldo) | saldo=%.2f | equity=%.2f | teto por operacao=%.2f%% do saldo | teto absoluto=%.2f%s",
-               regra, risco, pctSaldo, saldo, equity, MaxRiskPerTradePercentCap, MaxRiskPerTradeUsd, aviso);
+               regra, risco, pctSaldo, saldo, equity, MaxRiskPerTradePercentCap, RiskCapPerTradeUsd(), aviso);
 }
 
 //==================================================
@@ -2247,6 +2258,31 @@ input double GrowthStopMinBancaUsd   = 100.0;  // banca minima (USD) para a prot
 input double GrowthStopArmUsd        = 5.00;   // lucro (USD) que arma o stop acima da banca minima
 input double GrowthStopLockUsd       = 0.50;   // lucro (USD) que o stop ACIMA da entrada garante
 input double GrowthLargeTargetUsd    = 3.00;   // alvo por operacao na banca grande (USD; 0 = escada decide)
+
+//--------------------------------------------------
+// TRAVA DE LUCRO A 2 USD + ALVO ESTENDIDO A 4 USD (06/12/2026)
+//--------------------------------------------------
+// REGRA DO DONO (06/12/2026): "todos alvos a partir de 1 a 2 USD; ja bateu 2
+// armar stop acima da entrada garantindo lucro 0.50 USD e aumentar alvo para
+// 4 USD".
+//
+// Leitura aplicada, igual nos tres degraus de banca:
+//   1) a posicao nasce SEM stop acima da entrada (regra do crescimento, D-224);
+//   2) quando o lucro da POSICAO em USD chega a GrowthLockProfitTriggerUsd
+//      (2.00), a escada arma o stop ACIMA da entrada com garantia de
+//      GrowthLockProfitGuaranteeUsd (0.50). A vencedora pode respirar, mas nao
+//      devolve o lucro todo;
+//   3) no mesmo instante o alvo em dinheiro SOBE para
+//      GrowthLockProfitExtendUsd (4.00): nao fecha aos 2, deixa correr.
+//
+// O gatilho e o lucro em USD da posicao, como o resto da escada. Nao altera
+// lote, entrada, risco por operacao nem o SL inicial - so a gestao da
+// vencedora. `false` repoe o comportamento anterior (GrowthStopArmUsd /
+// GrowthStopMinBancaUsd), sem alterar mais nada.
+input bool   GrowthLockProfitEnabled      = true;
+input double GrowthLockProfitTriggerUsd   = 2.00;  // lucro (USD) que arma a trava e estende o alvo
+input double GrowthLockProfitGuaranteeUsd = 0.50;  // lucro (USD) GARANTIDO acima da entrada
+input double GrowthLockProfitExtendUsd    = 4.00;  // alvo (USD) depois de a trava armar
 
 //==================================================
 // CRIPTO 24/7 - SEM FREIO DIARIO (v1.2.217 - 23/11/2026)

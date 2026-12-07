@@ -1551,7 +1551,7 @@ int OnInit()
                        ? "presente(" + IntegerToString(StringLen(CopilotHubToken)) + ")"
                        : "ausente"),
          " | url=", CopilotHubUrlEfetiva(),
-         " | acoes=BUY,SELL,CLOSE_ALL,PING,STATUS");
+         " | acoes=BUY,SELL,AI_ENTRY,CLOSE_ALL,PING,STATUS");
 
    ForwardFileInit(); // ETAPA 13: abre CSV de sesion de forward test (FILE_COMMON)
 
@@ -1815,6 +1815,26 @@ bool CopilotSimboloPermitido(string simbolo)
    return(false);
 }
 
+// 06/12/2026 - REGRA DO DONO: "EU NAO SEI BUY OU SELL, quero IA decidindo".
+// Conta as posicoes DESTE EA no simbolo (mesmo perimetro do CLOSE_ALL), para
+// provar no journal se o pipeline realmente abriu alguma coisa.
+int CopilotContarPosicoes(string simbolo)
+{
+   int total = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i);
+      if(tk == 0 || !PositionSelectByTicket(tk))
+         continue;
+      if(PositionGetInteger(POSITION_MAGIC) != MagicNumber)
+         continue;
+      if(PositionGetString(POSITION_SYMBOL) != simbolo)
+         continue;
+      total++;
+   }
+   return(total);
+}
+
 bool CopilotHubExecute(string acao, string ativo)
 {
    // P1.3644 - acoes de LEITURA. Um canal remoto que so sabe mandar ordens nao
@@ -1888,6 +1908,48 @@ bool CopilotHubExecute(string acao, string ativo)
       }
       return(fechadas > 0);
    }
+
+   // 06/12/2026 - REGRA DO DONO: "EU NAO SEI BUY OU SELL, quero a IA decidindo".
+   // AI_ENTRY (aliases IA/AUTO) nao traz lado nenhum: o app so diz "opera este
+   // ativo" e O PROPRIO EA decide, pelo pipeline completo (IA + filtros +
+   // RiskCenter + freio de sequencia), em RunTradePipelineSymbol(). Se a IA
+   // estiver NEUTRAL ou abaixo do piso de confianca, ou se um filtro/risco
+   // barrar, NADA e aberto - e o journal diz porquê. O perimetro e o mesmo das
+   // outras acoes: ativo tem de ser o simbolo deste grafico e estar em Symbols.
+   if(acao == "AI_ENTRY" || acao == "IA" || acao == "AUTO")
+   {
+      if(ativo != _Symbol)
+      {
+         if(DiagGateAllow(_Symbol, "COPILOT_HUB", "ai_outro_grafico_" + ativo, 600))
+         {
+            Print("COPILOT: AI_ENTRY ignorado | ativo=", ativo,
+                  " | este grafico e ", _Symbol, " (um comando = um grafico)");
+         }
+         return(false);
+      }
+      if(!CopilotSimboloPermitido(ativo))
+      {
+         if(DiagGateAllow(_Symbol, "COPILOT_HUB", "ai_fora_universo_" + ativo, 600))
+            Print("COPILOT: AI_ENTRY recusado | ", ativo, " | nao esta na lista Symbols");
+         return(false);
+      }
+
+      int antes  = CopilotContarPosicoes(ativo);
+      bool rodou = RunTradePipelineSymbol(ativo);
+      int depois = CopilotContarPosicoes(ativo);
+      bool abriu = (depois > antes);
+
+      if(DiagGateAllow(_Symbol, "COPILOT_HUB", "ai_entry_" + ativo, 60))
+      {
+         Print("COPILOT: AI_ENTRY | ", ativo,
+               " | pipeline=", (rodou ? "rodou" : "nao_rodou"),
+               " | posicoes ", antes, "->", depois,
+               " | ", (abriu ? "ABRIU pelo sinal da IA"
+                             : "sem ordem (IA neutra, filtro ou risco barraram)"));
+      }
+      return(abriu);
+   }
+
    int signal = 0;
    if(acao == "BUY")
    {
@@ -1904,7 +1966,7 @@ bool CopilotHubExecute(string acao, string ativo)
    {
       if(DiagGateAllow(_Symbol, "COPILOT_HUB", "acao_recusada_" + acao, 600))
       {
-         Print("COPILOT: acao recusada | '", acao, "' | contrato aceita BUY, SELL, CLOSE_ALL, PING, STATUS");
+         Print("COPILOT: acao recusada | '", acao, "' | contrato aceita BUY, SELL, AI_ENTRY, CLOSE_ALL, PING, STATUS");
       }
       return(false);
    }
@@ -2014,8 +2076,20 @@ bool CopilotHubPoll()
    char result[];
    string result_headers;
    string headers = "x-token: " + CopilotHubToken;
+
+   // 06/12/2026 - CORRECAO DE ENTREGA: a fila do hub e GLOBAL e o primeiro
+   // grafico a fazer poll consumia a ordem de QUALQUER simbolo. MEDIDO em
+   // 06/12/2026 23:40:47: a ordem SELL BTCUSD (id fe4bbdae...) foi entregue ao
+   // grafico DOGEUSD, que a descartou com "comando ignorado | ativo=BTCUSD" -
+   // a ordem foi perdida na fila, sem executar e sem erro para o app.
+   // O poll passa a dizer QUEM esta a perguntar; o hub so entrega ordem cujo
+   // ativo e este simbolo (ou CLOSE_ALL/ALL, que valem para todos).
+   string urlPoll = CopilotHubUrlEfetiva();
+   string sepPoll = (StringFind(urlPoll, "?") >= 0) ? "&" : "?";
+   urlPoll += sepPoll + "simbolo=" + _Symbol;
+
    ResetLastError();
-   int res = WebRequest("GET", CopilotHubUrlEfetiva(), headers, COPILOT_HUB_TIMEOUT_MS, post, result, result_headers);
+   int res = WebRequest("GET", urlPoll, headers, COPILOT_HUB_TIMEOUT_MS, post, result, result_headers);
    if(res != 200)
    {
       if(g_copilotNivelFalha < 8)

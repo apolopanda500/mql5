@@ -314,6 +314,17 @@ bool GrowthStopGoverned()
    return(EnableGrowthPolicy && GrowthStopEnabled);
 }
 
+// 06/12/2026 - REGRA DO DONO: trava de lucro a 2.00 USD e alvo estendido a
+// 4.00 USD. Vale nos TRES degraus e NAO depende de GrowthStopMinBancaUsd: a
+// banca pequena continua a entrar SEM stop (nada sobe antes do gatilho), mas a
+// vencedora que chega aos 2.00 USD passa a ter 0.50 USD garantidos e alvo de
+// 4.00 USD. Desligada, o comportamento e exactamente o de antes.
+bool GrowthLockProfitActive()
+{
+   return(EnableGrowthPolicy && GrowthLockProfitEnabled &&
+          GrowthLockProfitTriggerUsd > 0.0);
+}
+
 bool GrowthProtectStopEnabled()
 {
    if(!GrowthStopGoverned())
