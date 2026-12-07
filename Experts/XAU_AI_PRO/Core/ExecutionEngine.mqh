@@ -754,7 +754,7 @@ bool ExecuteTrade(string symbol,int signal)
       {
          ultimoAvisoSessao = TimeCurrent();
          Print("EXECUTION: SESSAO | ", symbol,
-               " | ", SessionBucketToString(SessionBucketNow()),
+               " | ", SessionBucketToString(SessionBucketNow(symbol)),
                " GMT | classe ", AssetClassToString(AssetClassOf(symbol)),
                " | lote x", DoubleToString(sessaoLot, 2));
       }
@@ -864,7 +864,8 @@ bool ExecuteTrade(string symbol,int signal)
                // Nem o lote MINIMO cabe no teto. Decidir, nao avisar (P1.4).
                if(RealGuardBlockOnMinLot())
                {
-                  PrintFormat("[RISK] MIN_LOT_EXCEEDS_RISK_CAP | %s | lote minimo %.3f | R=%.0f pts | risco %.2f USD > teto %.2f USD | entrada BLOQUEADA",
+                  if(DiagGateAllow(symbol, "MIN_LOT_RISK_CAP", "BLOQUEADO", 3600))
+                     PrintFormat("[RISK] MIN_LOT_EXCEEDS_RISK_CAP | %s | lote minimo %.3f | R=%.0f pts | risco %.2f USD > teto %.2f USD | entrada BLOQUEADA",
                               symbol, minL, oneRDist, minL * perLot1R, capOperFinal);
 
                   EventTradeRejected(symbol,
@@ -873,7 +874,8 @@ bool ExecuteTrade(string symbol,int signal)
                   return false;
                }
 
-               PrintFormat("[RISK] MIN_LOT_EXCEEDS_RISK_CAP | %s | lote minimo %.3f | R=%.0f pts | risco %.2f USD > teto %.2f USD | liberado (BlockWhenMinLotExceedsRiskCap=false)",
+               if(DiagGateAllow(symbol, "MIN_LOT_RISK_CAP", "LIBERADO", 3600))
+                  PrintFormat("[RISK] MIN_LOT_EXCEEDS_RISK_CAP | %s | lote minimo %.3f | R=%.0f pts | risco %.2f USD > teto %.2f USD | liberado (BlockWhenMinLotExceedsRiskCap=false)",
                            symbol, minL, oneRDist, minL * perLot1R, capOperFinal);
 
                ajuste = "MIN_LOT_LIBERADO";

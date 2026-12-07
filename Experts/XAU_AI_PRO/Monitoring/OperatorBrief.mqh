@@ -157,13 +157,21 @@ void OperatorBriefTick(int tradesToday)
       return;
 
    static datetime lastBrief = 0;
-   datetime now = TimeCurrent();
+
+   // P1.3731 (v1.2.265+): mesma causa medida no [RESUMO] e no system_status.
+   // O intervalo era medido em TimeCurrent(), que congela em 23:59:59 com o
+   // mercado fechado: depois de um resumo sair faltando 3 s para a meia-noite
+   // do servidor, a diferenca ficava presa em 3 s e o [RESUMO] (com a coluna
+   // master=SIM) parava ate ao reinicio. O relogio do throttle passa a ser
+   // TimeLocal(). So decide QUANDO a linha sai: nao muda nenhum numero,
+   // nenhuma contagem, nenhuma regra de entrada, risco, lote, alvo ou stop.
+   datetime agoraLocal = TimeLocal();
 
    // O primeiro resumo sai assim que o EA inicia; depois, respeita o intervalo.
-   if(lastBrief != 0 && (now - lastBrief) < (datetime)OperatorBriefSeconds)
+   if(lastBrief != 0 && (agoraLocal - lastBrief) < (datetime)OperatorBriefSeconds)
       return;
 
-   lastBrief = now;
+   lastBrief = agoraLocal;
 
    //---------------- CONTAGEM DE POSICOES ----------------
    int    eaPositions     = 0;
@@ -214,7 +222,7 @@ void OperatorBriefTick(int tradesToday)
    // renova o batimento - ou seja, imprimir o [RESUMO] tambem elegia dono.
    // O [RESUMO] e LEITURA: passa a ler o dono publicado e nao toca no bastao.
    ulong donoPipeline = PipelineMasterChart();
-   string master = (donoPipeline == (ulong)ChartID()) ? "SIM" : "STANDBY";
+   string master = (!EnablePipelineMasterGuard) ? "SIM (guarda OFF)" : ((donoPipeline == (ulong)ChartID()) ? "SIM" : "STANDBY");
 
    // P1.102: AI_Symbol/AI_Signal sao um slot unico e o pipeline do master
    // percorre 11 simbolos por volta; o [RESUMO] mostrava o estado do ULTIMO
@@ -247,10 +255,18 @@ void OperatorBriefTick(int tradesToday)
    if(EnableMoneyLadder)
       ladder = "ON" +
                (GrowthStopGoverned() && !GrowthProtectStopEnabled()
-                ? " | banca " + GrowthTierName(GrowthTier()) + " = CRESCIMENTO: sem stop a subir (protecao so acima de " + DoubleToString(GrowthStopMinBancaUsd, 0) + " USD)"
+                ? " | banca " + GrowthTierName(GrowthTier()) + " = CRESCIMENTO: sem stop a subir" +
+                  (GrowthLockProfitActive()
+                   ? " ate " + DoubleToString(GrowthLockProfitTriggerUsd, 2) + " USD"
+                   : " (protecao so acima de " + DoubleToString(GrowthStopMinBancaUsd, 0) + " USD)")
                 : (GrowthStopGoverned()
                    ? " | banca " + GrowthTierName(GrowthTier()) + " = arma " + DoubleToString(GrowthTierArmUsd(), 2) + " / garante " + DoubleToString(GrowthTierLockUsd(), 2) + " USD ACIMA da entrada"
                    : "")) +
+               (GrowthLockProfitActive()
+                ? " | trava de lucro: arma em " + DoubleToString(GrowthLockProfitTriggerUsd, 2) +
+                  " USD, garante " + DoubleToString(GrowthLockProfitGuaranteeUsd, 2) +
+                  " USD ACIMA da entrada, alvo sobe para " + DoubleToString(GrowthLockProfitExtendUsd, 2) + " USD"
+                : "") +
                " | inputs: arma " + DoubleToString(LadderArmUsd, 2) +
                " / trava " + DoubleToString(LadderLockUsd, 2) +
                " em " + DoubleToString(LadderLockTriggerUsd, 2) +
@@ -320,8 +336,23 @@ void OperatorBriefTick(int tradesToday)
       if(EnableMoneyLadder)
       {
          // v1.2.222 (23/11/2026) - D-224: abaixo de GrowthStopMinBancaUsd nenhum stop sobe.
+         // 06/12/2026: a trava de lucro do dono (arma em 2.00, garante 0.50,
+         // alvo sobe para 4.00) vale tambem na banca pequena e passa a ser o
+         // texto do retrato quando esta activa.
          if(GrowthStopGoverned() && !GrowthProtectStopEnabled())
-            step = "banca " + GrowthTierName(GrowthTier()) + " (< " + DoubleToString(GrowthStopMinBancaUsd, 0) + " USD): crescimento, sem stop a subir";
+         {
+            if(GrowthLockProfitActive())
+            {
+               if(floating >= GrowthLockProfitTriggerUsd)
+                  step = "TRAVADO a " + DoubleToString(GrowthLockProfitGuaranteeUsd, 2) +
+                         " USD acima da entrada | alvo " + DoubleToString(GrowthLockProfitExtendUsd, 2) + " USD";
+               else
+                  step = "crescimento: sem stop ate " + DoubleToString(GrowthLockProfitTriggerUsd, 2) +
+                         " USD | trava garante " + DoubleToString(GrowthLockProfitGuaranteeUsd, 2) + " USD";
+            }
+            else
+               step = "banca " + GrowthTierName(GrowthTier()) + " (< " + DoubleToString(GrowthStopMinBancaUsd, 0) + " USD): crescimento, sem stop a subir";
+         }
          else if(floating >= LadderLockTriggerUsd)
             step = "TRAVADO: " + DoubleToString(LadderLockUsd, 2) + " USD garantidos";
          else

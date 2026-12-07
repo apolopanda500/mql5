@@ -1,8 +1,83 @@
 //==================================================
-// XAU_AI_PRO v1.2.259
+
+// XAU_AI_PRO v1.2.269
 //==================================================
 
 #property strict
+//
+// v1.2.268 (07/12/2026) - O VIGIA SEM STOP PASSA A TER DONO (P1.3737).
+//
+// DEFEITO MEDIDO em 06/12/2026, conta real 391773676, 5 instancias abertas
+// (BTCUSD M5/H1, ETHUSD M5, SOLUSD M5, DOGEUSD M5), build v1.2.267:
+//   19:48:12.720 (ETHUSD,M5) [SEM STOP] VIGIA FECHOU #270061649 | SOLUSD |
+//                perda 48 pts >= 45 (auto R)
+//   19:48:12.744 (BTCUSD,M5) [SEM STOP] VIGIA FALHOU #270061649 | SOLUSD |
+//                erro 4756
+// CheckStoplessEmergency() percorria PositionsTotal() e filtrava SO por
+// POSITION_MAGIC - igual nas 5 instancias - e nunca por POSITION_SYMBOL.
+// Resultado: a instancia do ETHUSD fechou a posicao do SOLUSD com os SEUS
+// inputs de emergencia e a do BTCUSD tentou fechar a MESMA posicao 24 ms
+// depois. Um vigia de protecao que aplica o limite de um grafico a posicao
+// de outro nao e protecao: e um stop aleatorio.
+//
+// CORRECCAO: novo input StoplessGuardOwnSymbolOnly (default true). O laco
+// compara symbol != _Symbol e ignora o que nao e do proprio grafico. O erro
+// 4756 (posicao ja fechada) deixa de ser impresso como falha: com dois
+// graficos do mesmo simbolo (BTCUSD M5 e H1) a corrida perdida e normal.
+// Custo: quem opera varios simbolos num unico grafico tem de desligar o
+// input - nesse modo o vigia volta ao comportamento anterior.
+//
+// v1.2.267 (06/12/2026) - D2' NO SIGNALCORE: B + A ALARGADA (P1.3736).
+// (1) A guarda D2 deixa de recusar a EMA apenas por "25% do bid". Passa a ser
+//     SignalEmaLixo(): (a) EMA nao positiva; (b) EMA fora de [0,25x ; 4x] a
+//     MEDIANA da propria janela; (c) EMA a mais de 4x do bid do proprio
+//     simbolo. (b) apanha blocos contiguos corrompidos, (c) apanha erro de
+//     escala da janela inteira. Os dois sao necessarios: (b) sozinha e cega a
+//     erro de escala, porque EMA(k*c)/med(k*c) = EMA(c)/med(c).
+// (2) MEDIDO em 06/12 as 18:17 com Scripts/delta_d2_measure.mq5 em 56 series
+//     (21616 barras): a banda de 25% recusava 1757 barras (8,1%) e deixava 14
+//     das 56 series SEM LEITURA na ultima barra (cripto D1/H4); a banda por
+//     mediana recusava 0; as DUAS apanham 56/56 injeccoes de bloco contiguo
+//     corrompido. Pior desvio legitimo medido: 66% (DOGEUSD D1 p200), logo a
+//     folga de 4x deixa margem de 6x e ainda apanha o erro de 100x do caso de
+//     09/11. Ver EQUIPE/RELATORIOS/20261206_DELTA_MEDICAO_D2.md.
+// (3) Sondado nos 5 sitios: SignalEmaFromCloses (fallback dos fechos), a
+//     guarda da cache fast/slow, o re-check dos handles temporarios (que herda
+//     as duas medianas ja calculadas) e o log SEM LEITURA. A terceira via
+//     herda a guarda do fallback. Logs passam a publicar mediana e os dois
+//     desvios (bid e mediana) em percentagem.
+// Nenhum limite, lote, alvo, stop, spread, preco, RR, regra de entrada ou de
+// saida, ou parametro de risco foi alterado: muda apenas QUANDO a EMA e
+// considerada ilegivel - o que hoje trava o sinal em 14 series de cripto.
+//
+// v1.2.266 (06/12/2026) - DEPLOY DOS TRES PATCHES JA VALIDADOS (ALFA/DELTA).
+// (1) P1.3671 - Indicators/VolatilityFilter.mqh: o saneamento do ATR deixa de
+//     usar a banda GLOBAL ancorada no bid e passa a usar a REFERENCIA LOCAL
+//     (mediana aparada em DUAS passagens, janela de 21 barras, HI 4.0 / LO
+//     0.25). MEDIDO em 06/12/2026 em 25 series (ver
+//     EQUIPE/RELATORIOS/20261206_DELTA_PATCH_ATR_P2.md): a banda global
+//     descartava barras legitimas de cripto. Guarda final de 25% intacta.
+// (2) P1.3672 - Filters/GlobalScenario.mqh: a CRIPTO NAO FECHA AO FIM DE
+//     SEMANA. SessionBucketNow(symbol) passa a julgar a sessao para o SIMBOLO
+//     pedido e devolve SESSION_CLOSED ao sabado/domingo apenas para as classes
+//     que realmente fecham; a cripto mantem o lote de sessao, com teto
+//     SessionLotLate. Core/ExecutionEngine.mqh passa a registar a sessao POR
+//     SIMBOLO em vez do simbolo do grafico.
+// (3) P1.3735 - Core/SignalCore.mqh: o saneamento dos fechos da janela da EMA
+//     deixa de usar a banda global bid*[0.75,1.25] - que amputava a cauda
+//     antiga e reconstruia a EMA so com o recente, produzindo valores
+//     "bonitos e errados" - e passa a exigir continuidade LOCAL em DUAS
+//     passagens (mediana aparada, 21 fechos, HI 4.0 / LO 0.25). MEDIDO em 40
+//     series de cripto: 10938 fechos descartados pelo criterio antigo contra 0
+//     pelo novo, e 14 series SEM LEITURA passam a 12 (ver
+//     EQUIPE/RELATORIOS/20261206_DELTA_MEDICAO_SIGCORE.md). Guardas finais de
+//     25% (D2) NAO foram tocadas.
+// NENHUM limite, lote, alvo, stop, spread, preco, RR, regra de entrada ou de
+// saida, ou parametro de risco foi alterado por estes tres patches: eles
+// mudam apenas QUE barras entram na medicao, nao a decisao de negociar.
+// Numeracao: P1.3735 e o primeiro numero livre (3673 e 3674 ja estavam em uso
+// e o rotulo inicial 3701 colidia com Core/MarketScanner.mqh).
+//
 // v1.2.27 (30/10/2026) - HG-02: este bloco mandava procurar a versao em
 // `VERSION` na raiz, em `scripts/sync_version.py` e em `Docs/version.json`.
 // Nenhum dos tres existe nesta arvore, logo descrevia um mecanismo morto.
@@ -36,12 +111,64 @@
 // v1.2.253 (01/12/2026) - P1.3641 publicado: o EventTradeRejected do lote
 // nulo passa pela MESMA decisao do DiagGate que ja abafava o Print, para a
 // repeticao identica nao inflar a metrica ExecFail. A recusa NAO mudou.
-// v1.2.259 (01/12/2026) - P1.3683: trinco exclusivo (mutex por flags de
+// v1.2.259 (01/12/2026) - P1.3704: trinco exclusivo (mutex por flags de
 // partilha, medido no build 6363) na escrita do dataset.csv. Fim da
 // sobreposicao que corrompia 5,35% das linhas (8,5% nas ultimas 3.000).
-// v1.2.258 (01/12/2026) - P1.3680+P1.3681: piso da memoria no score
+// v1.2.258 (01/12/2026) - P1.3703: piso da memoria no score
 // (LearningScoreFloor) e escrita do dataset.csv sem EOF em cache.
-#property version   "1.459"
+// v1.2.260 (02/12/2026) - P1.3705: trinco do dataset por CICLO, nao por
+// registo. MEDIDO no journal das 23:26:25 de 02/12: "HealthMonitor:
+// timeout de tick | Seconds=16" com 12 simbolos a serem gravados dentro do
+// OnTick, cada um a poder esperar 200x5 ms pelo trinco. O trinco passa a ser
+// pedido uma vez em UpdateDataset e os 12 registos escrevem sob a mesma
+// aquisicao; a espera maxima no tick cai de 12 s para 1 s e as aquisicoes
+// por vela caem de 144 para 12. Se o trinco estiver ocupado, o ciclo e
+// descartado inteiro (o P1.3704 nao muda: sem trinco nao se escreve).
+// Nenhum limite, regra de entrada ou de saida, lote, alvo, stop, spread,
+// preco ou parametro de risco foi alterado.
+// v1.2.261 (02/12/2026) - P1.3690+P1.3691+P1.3692: os tres bloqueios que
+// apareciam no journal como se fossem de mercado. (1) O ATR do primeiro
+// ciclo depois de cada reload chegava a zero - handle criado e lido no mesmo
+// OnTick, calculo assincrono do MT5 - e o portao respondia
+// "[VALIDATION] BLOCK | VOLATILITY/REGIME | ATR%=-1.00", que nao e
+// volatilidade medida: nasce ATRPreWarmSymbols, chamado no OnInit, que cria o
+// handle e forca a primeira leitura com orcamento de 3 s, o simbolo do
+// grafico primeiro. (2) Se a leitura continuar ausente, o portao ADIA em vez
+// de bloquear, mas so dentro de uma janela de 180 s contada da primeira vez
+// que o simbolo foi visto (ATRSemLeituraEmAquecimento); expirada a janela o
+// fail-closed volta a ser o de sempre - e um adiamento com prazo, nao um
+// fail-open. A linha do BLOCK passa a nomear a causa (ATR sem leitura vs ATR
+// fora da banda) e deixa de repetir o regime sem rotulo. (3) O codigo 1003 do
+// gateway deixa de ser "codigo devolvido pelo transporte": a linha passa a
+// dizer TRANSPORTE e nomeia o codigo, com os ms da chamada, os 200 desta
+// instancia e o tempo desde o ultimo, e o pedido leva Connection: close para
+// o transporte nao reutilizar um socket que o servidor ja encerrou. Nenhum
+// limite, lote, alvo, stop, spread, preco, RR, regra de entrada ou de saida,
+// ou parametro de risco foi alterado.
+// v1.2.263 (04/12/2026) - P1.3703/P1.3704/P1.3705: os IDs do trinco do
+// dataset e do piso da memoria estavam OCUPADOS por outros assuntos, e o
+// travao de compilacao do CI nunca podia disparar por tres razoes empilhadas.
+// MEDIDO em 04/12/2026: (1) dois espacos de numeracao colidiam. EQUIPE\IDS.md
+// usa 3680/3681 para o risco da mesa manual, 3683 para os dois 1003 do
+// gateway e 3684 para o G12 (b) bistavel; o codigo do EA usava os mesmos
+// quatro numeros para o piso da memoria e para o trinco do dataset. E os
+// numeros 3700/3701/3702 ja estavam em uso REAL em Core\TradePipeline.mqh
+// (P1.3700, frota com varios donos) e Core\MarketScanner.mqh (P1.3701 porta
+// atomica, P1.3702 reclamacao da vela): a primeira reserva deste dia caiu
+// nessa armadilha e foi corrigida aqui. Mapa final: P1.3703 = piso da memoria
+// no score (AI\LearningHistory.mqh, 3 sitios), P1.3704 = trinco exclusivo do
+// dataset (AI\DataLogger.mqh, 5 sitios) e P1.3705 = trinco por CICLO
+// (AI\DataLogger.mqh, 3 sitios). (2) A nota das 01:26 afirmava ZERO
+// ocorrencias de 3680/3681 nos dois .mqh: a medicao estava ERRADA, os sitios
+// existiam (11 ao todo) e foram todos renumerados nesta build. (3) O job
+// build-windows do ci.yml tinha runs-on windows-latest com if: false e, mesmo
+// ligado, o passo de compilacao nunca corria porque o id find nunca escrevia
+// em GITHUB_OUTPUT; passa a [self-hosted, windows, x64], sem if: false, com
+// FOUND exportado e falha dura quando o runner nao tem MetaEditor. Nenhum
+// limite, lote, alvo, stop, spread, preco, RR, regra de entrada ou de saida,
+// ou parametro de risco foi alterado: muda rotulo de comentario e o travao do
+// CI.
+#property version   "1.469"
 
 #include <Trade/Trade.mqh>
 
@@ -312,6 +439,13 @@ bool     g_streakWasArmed   = false; // ja armou nesta sessao (anuncia o fim UMA
 // enquanto uma escreve. Nao decide nada, so publica.
 void StreakStatePublish(datetime ate, int perdas)
   {
+   // P1.3706 (04/12/2026): o Strategy Tester NAO publica o estado do freio.
+   // O streak_state.csv vive na pasta Common e e' o MESMO ficheiro que o
+   // terminal vivo le: um teste com tempo simulado gravaria uma pausa com
+   // epoch do futuro na conta real e bloquearia as instancias vivas.
+   if(MQLInfoInteger(MQL_TESTER))
+      return;
+
    if(ate <= 0 || ate == g_streakPublishAt)
       return;   // nada mudou: nao reescreve (evita 13 escritas por minuto)
 
@@ -334,6 +468,15 @@ bool StreakStateLoad(datetime &ateOut, int &perdasOut)
   {
    ateOut    = 0;
    perdasOut = 0;
+
+   // P1.3706 (04/12/2026): o Strategy Tester NAO herda o estado do terminal
+   // vivo. MEDIDO em 04/12/2026 no run do item 8: as 4 perdas seguidas da
+   // conta real (pausa ate 2026.12.04 11:22) bloquearam todos os ciclos
+   // contra um tempo simulado de 2026.11.27 e o backtest saiu com 0 deals.
+   // No testador a autoridade e' o historico da propria conta simulada, que
+   // StreakBrakeRecompute ja' deriva por DEAL_POSITION_ID.
+   if(MQLInfoInteger(MQL_TESTER))
+      return(false);
 
    int h = FileOpen(STREAK_STATE_FILE,
                     FILE_READ|FILE_TXT|FILE_ANSI|FILE_COMMON|FILE_SHARE_READ|FILE_SHARE_WRITE);
@@ -889,8 +1032,8 @@ bool InitializeModules()
 //------------------------------------------------
 
    CProductionChecklist::Init();
-   CProductionChecklist::Run();
-   ValidationChecklistRun();
+   // v1.2.260 (02/12/2026) - P1.3685: o Run() e ValidationChecklistRun() sairam
+   // daqui para o primeiro tick valido (ver OnTick). Init() fica: nao julga nada.
 
    if(EnableBackupManager)
      {
@@ -1070,9 +1213,30 @@ bool UpdateDataset()
    if(candle==LastDatasetBar)
       return false;   // sem nova vela => sem progresso
 
+   // v1.2.260 (02/12/2026) - P1.3685: o marcador avanca aqui, antes do trinco:
+   // um ciclo perdedor nao e' retentado (ver o comentario no fim da funcao).
    LastDatasetBar=candle;
 
+
+
+
    int total=TotalSymbols();
+
+   // v1.2.260 (02/12/2026) - P1.3705: o trinco do dataset passa a ser
+   // adquirido UMA vez por ciclo, nao uma vez por registo. Com 12 simbolos a
+   // espera maxima dentro do OnTick cai de 12x1 s para 1x2 s - era isto que
+   // fazia o HealthMonitor acusar "timeout de tick | Seconds=16" as 23:26:25
+   // de 02/12/2026. Se ao fim de 2 s o trinco continuar noutra instancia, o
+   // ciclo desta e descartado sem retentativa (regra do P1.3704: um registo
+   // perdido e melhor do que um dataset corrompido). Quem tem o trinco grava os
+   // 12 simbolos de uma vez, logo este ciclo nao deixa buraco no dataset.
+   if(!DataLoggerBeginCycle())
+     {
+      if(AccountLogGatePodeImprimir("dataset_ciclo_ocupado_"+_Symbol, 300))
+         Print("[DATA] TRINCO OCUPADO | ciclo descartado | ", _Symbol, " | registos=", IntegerToString(total), " | gravado por quem tinha o trinco");
+
+      return false;   // a vela ja foi gravada por quem tinha o trinco
+     }
 
    for(int i=0;i<total;i++)
      {
@@ -1082,6 +1246,15 @@ bool UpdateDataset()
       if(symbol!="")
          SaveMarketData(symbol);
      }
+
+   DataLoggerEndCycle();
+
+   // v1.2.260 (02/12/2026) - P1.3685: NAO retentar a vela depois de o trinco
+   // sair. Medido as 23:50: quem tem o trinco grava os 12 simbolos de uma vez,
+   // logo o ciclo perdedor nao deixa buraco. Repetir a mesma vela duplicava
+   // linhas no dataset (4 medidas as 04:45:00), porque o guarda por simbolo
+   // (dlLastClosedBars) e' so em memoria e nao ve o que outra instancia gravou.
+
 
    return true;   // nova vela processada => progresso real do pipeline
   }
@@ -1377,7 +1550,7 @@ int OnInit()
          " | token=", (StringLen(CopilotHubToken) >= 8
                        ? "presente(" + IntegerToString(StringLen(CopilotHubToken)) + ")"
                        : "ausente"),
-         " | url=", CopilotHubURL,
+         " | url=", CopilotHubUrlEfetiva(),
          " | acoes=BUY,SELL,CLOSE_ALL,PING,STATUS");
 
    ForwardFileInit(); // ETAPA 13: abre CSV de sesion de forward test (FILE_COMMON)
@@ -1401,6 +1574,14 @@ int OnInit()
      }
 
    // v1.2.37 P1.10: publica no journal o que o guarda de conta REAL esta a fazer.
+   // v1.2.261 (02/12/2026) - P1.3691: o ATR passa a ser pre-aquecido AQUI,
+   // antes do primeiro OnTick. Medido no journal das 13:09-14:45 de 02/12:
+   // o primeiro ciclo depois do reload decidia com ATR a zero e pagava o
+   // aquecimento em [VALIDATION] BLOCK. Cria o handle e faz a primeira
+   // leitura com orcamento limitado (3 s), o simbolo do grafico primeiro.
+   // Nao decide nada e nao altera nenhum limite nem parametro de risco.
+   ATRPreWarmSymbols(Symbols + "," + _Symbol);
+
    RealGuardLogBanner();
    PeakEquity = AccountInfoDouble(ACCOUNT_EQUITY);
    // v1.2.10: recupera trades do dia, sequencia e PICO de equity do mesmo dia
@@ -1753,6 +1934,40 @@ bool CopilotHubExecute(string acao, string ativo)
    return(ok);
 }
 
+//+------------------------------------------------------------------+
+//| URL efetiva do hub Copilot                                       |
+//+------------------------------------------------------------------+
+// MEDIDO em 06/12/2026: a instancia rodava com
+// CopilotHubURL="https://copilot-ultra-3d-hub.onrender.com" (raiz nua). O
+// WebRequest ia para "/", recebia 200 text/html (o painel do hub) e o codigo
+// saia por "resposta sem ordem" -- silenciosamente, sem erro no journal e sem
+// NUNCA ler a fila. O canal parecia armado (ligado=SIM, token=presente(32)) e
+// nao entregava ordem nenhuma. A raiz nua passa a ser completada com o caminho
+// da fila, para que um input incompleto nao vire canal morto e mudo.
+string CopilotHubUrlEfetiva()
+{
+   string url = CopilotHubURL;
+   StringTrimLeft(url);
+   StringTrimRight(url);
+   if(StringLen(url) == 0)
+      return(url);
+
+   // A primeira barra depois do host e' o inicio do caminho.
+   int esquema = StringFind(url, "://");
+   int inicioHost = (esquema >= 0) ? esquema + 3 : 0;
+   int barra = StringFind(url, "/", inicioHost);
+   string caminho = (barra >= 0) ? StringSubstr(url, barra) : "";
+
+   bool raizNua = (barra < 0 || StringLen(caminho) == 0 || caminho == "/"
+                   || StringGetCharacter(caminho, 0) == '?');
+   if(!raizNua)
+      return(url);
+
+   while(StringLen(url) > 0 && StringGetCharacter(url, StringLen(url) - 1) == '/')
+      url = StringSubstr(url, 0, StringLen(url) - 1);
+   return(url + "/mt5/pull");
+}
+
 bool CopilotHubPoll()
 {
    if(!EnableCopilotHub)
@@ -1761,6 +1976,13 @@ bool CopilotHubPoll()
    }
    if(StringLen(CopilotHubToken) < 8)
    {
+      // Canal ARMADO sem credencial. Sem esta linha o operador ve
+      // "ligado=SIM" no arranque e conclui que a ponte esta no ar, quando o
+      // poll nem sai da maquina (medido em 06/12/2026: ligado=SIM,
+      // token=ausente, zero WebRequest e zero erro no journal).
+      if(DiagGateAllow(_Symbol, "COPILOT_HUB", "sem_token", 600))
+         Print("COPILOT: poll PARADO | CopilotHubToken vazio",
+               " | o canal so consulta a fila com token de 8+ caracteres");
       return(false);   // sem token nao ha canal
    }
    if(!CTradeGate::Ok())
@@ -1793,7 +2015,7 @@ bool CopilotHubPoll()
    string result_headers;
    string headers = "x-token: " + CopilotHubToken;
    ResetLastError();
-   int res = WebRequest("GET", CopilotHubURL, headers, COPILOT_HUB_TIMEOUT_MS, post, result, result_headers);
+   int res = WebRequest("GET", CopilotHubUrlEfetiva(), headers, COPILOT_HUB_TIMEOUT_MS, post, result, result_headers);
    if(res != 200)
    {
       if(g_copilotNivelFalha < 8)
@@ -1809,6 +2031,17 @@ bool CopilotHubPoll()
       return(false);
    }
    g_copilotNivelFalha = 0;
+
+   // Sucesso era MUDO: um poll que retorna 200 e nao traz ordem nao imprimia
+   // nada, entao "ponte a funcionar" e "ponte que nunca chamou" tinham o mesmo
+   // journal. Uma linha por arranque resolve a ambiguidade sem poluir.
+   static bool s_copilotCanalOk = false;
+   if(!s_copilotCanalOk)
+   {
+      s_copilotCanalOk = true;
+      Print("COPILOT: canal OK | http=200 | url=", CopilotHubUrlEfetiva(),
+            " | a ponte hub->MT5 esta a consultar a fila");
+   }
 
    string json = CharArrayToString(result, 0, WHOLE_ARRAY, CP_UTF8);
    if(StringFind(json, "\"acao\"") < 0)
@@ -1856,7 +2089,39 @@ void OnTick()
 // duas comparacoes quando desligada. So leitura: nao manda ordem.
    ExternalBridgePoll();
 
+//------------------------------------------------
+// P1.3711 (v1.2.265): TELEMETRIA ACIMA DAS GUARDAS DE NEGOCIACAO
+//------------------------------------------------
+// MEDIDO em 04/12/2026: o dataset ficou congelado em 2026.12.04 06:30:00
+// (cerca de 18 h) e o HealthMonitor acusou "modulo de pipeline parado"
+// em CSV, JSON e PYTHON. Causa: UpdateDataset() estava DEPOIS das guardas
+// de trade, e a guarda de perda diaria disparou. Todos os `return;` acima
+// (KillSwitch, TradeGate, cotacao velha, AutoTrade, simbolos pendentes,
+// CircuitBreaker, SafetyManager, EquityProtection) saltavam a medicao.
+// Ou seja: quanto mais o sistema se protegia, mais cego ficava.
+//
+// Decisao: a TELEMETRIA sobe para ANTES de qualquer guarda. Medir nao e
+// negociar. NENHUMA guarda foi removida, relaxada ou reordenada - o
+// desacoplamento e' so' entre a MEDICAO e a DECISAO, e o bloqueio de
+// entrada continua exactamente onde estava.
+// UpdateDataset() ja' se auto-limita: sai em EnableDataset==false e so
+// trabalha uma vez por vela nova (LastDatasetBar).
+//------------------------------------------------
 
+   bool datasetProgressed = UpdateDataset();
+
+//------------------------------------------------
+// Health Monitor - heartbeat dataset/python (ETAPA 6)
+//------------------------------------------------
+// Progresso REAL (F4/1.2): HealthMonitorProgress avanza SOLO quando
+// UpdateDataset reporta nova vela (datasetProgressed==true). Nunca por tick.
+
+   if(EnableHealthMonitor && EnableDataset && datasetProgressed)
+     {
+      HealthMonitorProgress("CSV");
+      HealthMonitorProgress("JSON");
+      HealthMonitorProgress("PYTHON");
+     }
 
 //------------------------------------------------
 //------------------------------------------------
@@ -2039,6 +2304,23 @@ void OnTick()
    LastTick = TimeCurrent();
 
 //------------------------------------------------
+// ETAPA 10 - CHECKLIST DE PRODUCAO (1x, pos-portao)
+//------------------------------------------------
+// v1.2.260 (02/12/2026) - P1.3685: aqui os bits lidos sao os reais, porque
+// este ponto so e' alcancado depois de KillSwitch, CTradeGate e simbolos OK.
+// No OnInit o mesmo checklist reprovava com PERM=0/TERMINAL_CONNECTED=0
+// durante a reconexao e gravava READY=NAO 12x por reload. Julga 1x por sessao
+// e nao volta a julgar em rotina: nenhum gate de negociacao depende dele.
+   static bool g_chkProducaoFeito = false;
+
+   if(!g_chkProducaoFeito)
+     {
+      CProductionChecklist::Run();
+      ValidationChecklistRun();
+      g_chkProducaoFeito = true;
+     }
+
+//------------------------------------------------
 // Circuit Breaker
 //------------------------------------------------
 
@@ -2118,26 +2400,6 @@ void OnTick()
       AccountLogGatePodeImprimir("market_intel", 3600))
      {
       PrintMarketIntelligence();
-     }
-
-//------------------------------------------------
-//------------------------------------------------
-// Atualiza Dataset
-//------------------------------------------------
-
-   bool datasetProgressed = UpdateDataset();
-
-//------------------------------------------------
-// Health Monitor - heartbeat dataset/python (ETAPA 6)
-//------------------------------------------------
-// Progresso REAL (F4/1.2): HealthMonitorProgress avanza SOLO quando
-// UpdateDataset reporta nova vela (datasetProgressed==true). Nunca por tick.
-
-   if(EnableHealthMonitor && EnableDataset && datasetProgressed)
-     {
-      HealthMonitorProgress("CSV");
-      HealthMonitorProgress("JSON");
-      HealthMonitorProgress("PYTHON");
      }
 
 //------------------------------------------------
@@ -3236,16 +3498,21 @@ void OnTimer()
       string healthState     = HealthGetStateString();
       bool   healthUnhealthy = (healthState != "HEALTHY");
       bool   healthChanged   = (s_lastHealthState != "" && healthState != s_lastHealthState);
-      long   healthSince     = (s_lastHealthLog == 0 ? 2147483647 : (long)(TimeCurrent() - s_lastHealthLog));
+      // P1.3733 (v1.2.265+): mesma causa raiz do P1.3731. As duracoes deste
+      // bloco eram medidas em TimeCurrent(), que e a hora do ULTIMO tick:
+      // parada no fim de semana, o intervalo nunca vence e o [HEALTH] deixa
+      // de sair. Passa a relogio local (TimeLocal); os valores de mercado
+      // deste retrato continuam a vir do estado real, nao do relogio.
+      long   healthSince     = (s_lastHealthLog == 0 ? 2147483647 : (long)(TimeLocal() - s_lastHealthLog));
       int    healthNeedSec   = (healthUnhealthy ? HEALTH_LOG_ALERT_SEC : HEALTH_LOG_QUIET_SEC);
 
       if(EnableVerboseDebug && !MQLInfoInteger(MQL_TESTER) && (healthChanged || healthSince >= healthNeedSec))
         {
-         s_lastHealthLog   = TimeCurrent();
+         s_lastHealthLog   = TimeLocal();
          s_lastHealthState = healthState;
 
          static datetime s_lastHealthFull = 0;
-         bool healthFullDue = (s_lastHealthFull == 0 || (TimeCurrent() - s_lastHealthFull) >= 3600);
+         bool healthFullDue = (s_lastHealthFull == 0 || (TimeLocal() - s_lastHealthFull) >= 3600);
 
          // v1.2.39 (30/10/2026) - P1.12. O bloco de 25 linhas ja tinha passado a
          // sair 1x/5 min por grafico quando o estado NAO e saudavel, mas com o
@@ -3256,7 +3523,7 @@ void OnTimer()
          // estado sai UMA linha de resumo. Mudanca de estado imprime na hora.
          if((healthUnhealthy || healthChanged) && (healthChanged || healthFullDue))
            {
-            s_lastHealthFull = TimeCurrent();
+            s_lastHealthFull = TimeLocal();
 
             // v1.2.81 (02/11/2026) - P1.68: o bloco de 20 linhas foi medido
             // 152 vezes hoje. Continua a sair com TODOS os valores, agora
@@ -3303,22 +3570,25 @@ void OnTimer()
 
    if(EnableBackupManager && BackupIntervalMinutes > 0)
      {
-      if(TimeCurrent() - g_lastBackupTime >= BackupIntervalMinutes * 60)
+      // P1.3734 (v1.2.265+): agenda medida no relogio que avanca sempre. Em
+      // TimeCurrent() o backup automatico parava em qualquer paragem longa do
+      // servidor (fim de semana) e so' voltava com o primeiro tick.
+      if(TimeLocal() - g_lastBackupTime >= BackupIntervalMinutes * 60)
         {
          if(!PipelineIsMaster())
            {
             static datetime s_lastBackupSkipLog = 0;
 
-            if(TimeCurrent() - s_lastBackupSkipLog >= 14400)
+            if(TimeLocal() - s_lastBackupSkipLog >= 14400)
               {
-               s_lastBackupSkipLog = TimeCurrent();
+               s_lastBackupSkipLog = TimeLocal();
 
                if(AccountLogGatePodeImprimir("backup_standby", 21600)) Print("[BACKUP] STANDBY | esta instancia nao e a dona do backup | esta=", ChartID(), " | dono=", PipelineMasterChart());
               }
            }
          else
            {
-            g_lastBackupTime = TimeCurrent();
+            g_lastBackupTime = TimeLocal();
 
             // P2.05: o CBackupManager publica a linha final (sucesso ou
             // problemas) com copiados, falhas e snapshot; este Print
@@ -3395,9 +3665,12 @@ void OnTimer()
       // por conta de 23 h. A primeira utilizacao do ficheiro do portao ainda
       // pode deixar passar mais do que uma instancia no mesmo segundo (a
       // licao do P2.14); a partir dai e 1 por conta e por dia.
-      if(TimeCurrent() - g_lastDailyReport >= 86400)
+      // P1.3734 (v1.2.265+): mesma troca de relogio do backup. Quem decide
+      // quantas instancias imprimem continua a ser o portao por CONTA
+      // (AccountLogGatePodeImprimir), nao o relogio.
+      if(TimeLocal() - g_lastDailyReport >= 86400)
         {
-         g_lastDailyReport = TimeCurrent();
+         g_lastDailyReport = TimeLocal();
          if(AccountLogGatePodeImprimir("relatorio_diario", 82800))
             CNotificationCenter::SendDailyReport(DailyProfit, TradesToday, 0.0);
         }
@@ -3422,7 +3695,13 @@ void OnTimer()
    // estado, sai em 60 s. O diagnostico nao foi removido, foi tornado raro.
    static datetime lastSystemStatusLog = 0;
    static string   lastSystemStatusState = "";
-   datetime agoraSystemStatus = TimeCurrent();
+   // P1.3733 (v1.2.265+): este retrato sai por INTERVALO medido desde a
+   // ultima impressao. Medido em TimeCurrent() o intervalo nunca vence com
+   // o servidor parado, e o "[STATUS] HEALTHY | ... Positions: N" que o
+   // forward-gate le como proveniencia deixa de sair ao fim de semana.
+   // So a DURACAO muda de relogio: diagHealthState e o CircuitBreaker
+   // continuam a ler o estado medido agora.
+   datetime agoraSystemStatus = TimeLocal();
 
    string diagHealthState = HealthGetStateString();
    bool   diagCircuitOk   = CCircuitBreaker::CanTrade();
