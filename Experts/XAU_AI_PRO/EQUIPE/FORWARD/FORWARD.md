@@ -24,9 +24,21 @@ Gerado por `Tools\forward-gate.ps1`. Dia do servidor = local + 5 h. Cada linha e
 | 2026-11-29 | 1 | 29/11/2026 00:20:37 | 29/11/2026 00:20:37 | NAO | MUDOU | 0/0 | v1.2.247 | 115..6656 (XAU_AI_PRO (XAUUSD,M5)) | 115..6656 | 0 | 0 | 0 | 0 | 0 | 0 | nenhum | 20:01:22,05:45:09 |
 | 2026-11-30 | 6 | 30/11/2026 00:20:36 | 30/11/2026 16:41:11 | sim | sim | 13/13 | v1.2.252 | -1..3585 (XAU_AI_PRO (USDCAD,M5) / XAU_AI_PRO (EURUSD,M5) / XAU_AI_PRO (GBPUSD,M5)) | -1..3585 | 15 | 10.89 | 0.01 | 0 | 11 | 33 | nenhum | 16:38:08,16:28:34 |
 | 2026-12-01 | 6 | 30/11/2026 21:15:34 | 01/12/2026 00:33:17 | sim | sim | 13/13 | v1.2.254 | 0..3585 (XAU_AI_PRO (USDSEK,M5) / XAU_AI_PRO (USDCAD,M5) / XAU_AI_PRO (USDSEK,M15) / XAU_AI_PRO (USDCZK,M5)) | 1..3585 | 23 | 0.6 | 0.04 | 16 | 3 | 3 | nenhum | 00:31:43,00:30:45 |
-| 2026-12-02 | 1 | 02/12/2026 00:20:23 | 02/12/2026 00:20:23 | sim | sim | 13/13 | v1.2.259 | 0..22391 (XAU_AI_PRO (XAUUSD,M5)) | 1..22391 | 1 | -6.87 | 0.01 | 16 | 2 | 0 | nenhum | 00:18:48,00:09:57 |
+| 2026-12-02 | 1 | 02/12/2026 00:20:23 | 02/12/2026 00:20:23 | sim | sim | 13/13 | v1.2.259 | 0..22391 (XAU_AI_PRO (XAUUSD,M5)) | 1..22391 | 3 | -6.87 | 0.01 | 16 | 2 | 0 | nenhum | 00:18:48,00:09:57 |
+| 2026-12-03 | 1 | 03/12/2026 00:20:19 | 03/12/2026 00:20:19 | NAO | sim | 0/12 | v1.2.261 | 0..22391 (XAU_AI_PRO (USDCHF,M5)) | 4..22391 | 5 | -12.65 | 0.02 | 16 | 0 | 0 | nenhum | 23:55:00,23:50:22 |
+| 2026-12-04 | 9 | 04/12/2026 00:20:15 | 04/12/2026 17:51:39 | sim | sim | 13/13 | v1.2.264 | 1..10927 (XAU_AI_PRO (USDJPY,M5) / XAU_AI_PRO (USDSEK,M5)) | 2..10926 | 26 | -59.53 | 0.63 | 0 | 0 | 28 | nenhum | 17:44:51,01:33:12 |
+| 2026-12-05 | 10 | 04/12/2026 19:21:41 | 05/12/2026 00:20:09 | sim | sim | 11/11 | v1.2.265 | 1..10927 (XAU_AI_PRO (USDSEK,M5)) | 2..10926 | 0 | -59.53 | 0.64 | 16 | 0 | 0 | nenhum | 21:44:30,01:33:12 |
+| 2026-12-06 | 1 | 06/12/2026 00:20:09 | 06/12/2026 00:20:09 | sim | sim | 9/9 | v1.2.265 | 1..159 (XAU_AI_PRO (USDSEK,M5)) | 2..15 | 0 | 0 | 0 | 11 | 0 | 0 | nenhum | 00:15:40,01:33:12 |
+| 2026-12-07 | 1 | 07/12/2026 00:20:10 | 07/12/2026 00:20:10 | NAO | sim | 4/4 | v1.2.269 | 0..7232 (XAU_AI_PRO (BTCUSD,H1)) | 11..7232 | 4 | -0.71 | 0 | 11 | 0 | 9 | nenhum | 00:17:51,00:08:51 |
+| 2026-12-08 | 1 | 08/12/2026 00:20:37 | 08/12/2026 00:20:37 | sim | sim | 1/1 | v1.2.281 | 0..7232 (XAU_AI_PRO (BTCUSD,M15)) | 3..7232 | 16 | 0 | 0 | 11 | 0 | 2 | nenhum | 00:17:52,00:18:52 |
+| 2026-12-09 | 1 | 09/12/2026 00:22:52 | 09/12/2026 00:22:52 | NAO | sim | 3/3 | v1.2.286 | 0..3664 (XAU_AI_PRO (ETHUSD,M15)) | 3..2200 | 13 | 0 | 0.16 | 11 | 0 | 0 | nenhum | 23:40:35,00:07:53 |
+| 2026-12-10 | 9 | 10/12/2026 00:20:15 | 10/12/2026 17:49:47 | sim | sim | 2/2 | v1.2.320 | 0..3664 (XAU_AI_PRO (ETHUSD,M15) / XAU_AI_PRO (BTCUSD,M15)) | 16..3317 | 11 | 0.87 | 0.35 | 11 | 0 | 0 | nenhum | 23:40:35,17:43:49 |
+| 2026-12-11 | 1 | 11/12/2026 00:20:22 | 11/12/2026 00:20:22 | NAO | sim | 2/2 | v1.2.320 | 0..3483 (XAU_AI_PRO (ETHUSD,M15)) | 16..3317 | 12 |  | 0.04 | 11 | 0 | 0 | nenhum | 00:18:24,00:17:32 |
+| 2026-12-13 | 1 | 13/12/2026 00:20:35 | 13/12/2026 00:20:35 | NAO | sim | 2/2 | v1.2.331 | 0..27 (XAU_AI_PRO (BTCUSD,M15)) | -1..-1 | 4 |  | 0.01 | 11 | 0 | 0 | nenhum | 00:16:38,00:13:47 |
 
-**Declarado:** v1.2.259 MD5 B0835E8F3FBA319F8A61976911A80906 (1170496 B)
+**Declarado:** v1.2.342 MD5 2F7231E403A34BC39866CB15B7975C1C (1387870 B)
+
+> **Identidade atualizada a mao em 18/12/2026 05:00.** O gerador citado no topo (`Tools\forward-gate.ps1`) **nao existe** neste repositorio - medido: ausente em `EQUIPE\tools` e em `Tools`. A tabela acima **nao foi regenerada**: as linhas continuam a ser as leituras medidas ate 13/12 e o binario declarado antes era v1.2.320 MD5 FB69AC6105BA6E1C9A4338703F4F5FDC (1314884 B). Actualizar so a linha "Declarado" e o que se pode fazer sem inventar medidas; qualquer linha nova desta tabela exige o gerador.
 
 **Governanca dos modelos:** D218247B752F2B86655608E84C51328633F098DB333259ACD414884A2AFCB352 (8 meta.json) - o binario esta no MD5, os modelos NAO: esta impressao e o que impede os 30 dias de medirem um alvo que se mexe.
 
@@ -34,3 +46,5 @@ Gerado por `Tools\forward-gate.ps1`. Dia do servidor = local + 5 h. Cada linha e
 
 **Sinais / AllowTrade / Trades:** `Sinais` e `AllowTrade` deixaram de ser o contador da ULTIMA instancia a falar (P1.3585): passam a `min..max` de todas as leituras do dia, com a fonte entre parenteses, porque as 15 instancias contam desde o seu proprio arranque e somar isso nao da um numero honesto. `Trades` passou a ler `conta.trades_dia` (master) e nao `funil.trades` (uma instancia) (P1.3590): em 12/11 a tabela dizia 0 num dia com 2 trades fechados e 2 posicoes abertas. A partir de 12/11 19:45 (P1.3611) `Trades` passa a ser a contagem de `TRADE_CLOSE` DEDUPLICADOS POR TICKET no stream do dia (`trades_fonte=eventos`): os contadores do EA (`master`/`status`) vivem em memoria e recomecam a cada reload - em 12/11 diziam `3` num dia com 8 posicoes fechadas e na linha de 13/11 diziam `3` num dia com zero fechos. `pl_eventos` (bruto do stream, sem comissao/swap) fica ao lado do P/L como contraprova.
 **Leituras:** a coluna `Dados ate (P/L,funil)` traz a hora da fonte do P/L (master) e do funil (scanner). O `DD %` e `(pico - equity)/pico` do dia, com o pico do `Files\Data\XAU_AI_PRO_session.csv` (o `[SESSION] estado salvo` do jornal so quando o ficheiro nao e do mesmo dia) e a equity do `system_status.json` (ao vivo); quando essa leitura nao existe, cai para a `Amplitude` do `[STATUS] HEALTHY`. As quatro horas (status, master, funil, 1003) e a equity ao vivo estao em `ultima_medicao.log`.
+
+> **VERMELHO: MD5 DIVERGENTE.** O binario em disco NAO e o declarado. Pela regra D-139/D-141 os 30 dias voltam a zero.
