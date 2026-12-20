@@ -1,4 +1,4 @@
-# XAU_AI_PRO — Expert Advisor MQL5 (v1.2.259)
+# XAU_AI_PRO — Expert Advisor MQL5 (v1.2.354)
 
 > **Plataforma Quantitativa Multi-Ativo para MetaTrader 5** — arquitetura modular de 115 ficheiros MQL5 com guarda dedicada para conta real, controle de custo efetivo em USD, concorrência serializada (Padrão F4) e integração *fail-closed* com o motor de IA.
 
@@ -14,7 +14,7 @@ Repositório MQL5 para MetaTrader 5 — espelho do [MQL5 Algo Forge](https://www
 
 O **XAU_AI_PRO** segue o princípio *"sem medição é intenção, não prova"*. Opera integrado ao ecossistema [XAU AI PRO Trading Desk](https://github.com/apolopanda500/XAU_AI_PRO) (gateway FastAPI, núcleo Rust e interface para Windows/Android), mas mantém autonomia total de proteção dentro do MetaTrader 5.
 
-> **Versão canônica:** `v1.2.214` — fonte única em `Enterprise/VersionManager.mqh` (`EA_VERSION_STRING "1.2.214"`). O `#property version "1.414"` do entry point segue a fórmula `minor*100+patch` exigida pelo compilador MQL5. *(Os banners `v1.2.9` que ainda aparecem no cabeçalho de alguns módulos são texto congelado de setembro, não a versão do produto.)*
+> **Versão canônica:** `v1.2.354` — fonte única em `Enterprise/VersionManager.mqh` (`EA_VERSION_STRING "1.2.354"`). O `#property version "1.554"` do entry point segue a fórmula `minor*100+patch` exigida pelo compilador MQL5. *(Os banners `v1.2.9` que ainda aparecem no cabeçalho de alguns módulos são texto congelado de setembro, não a versão do produto.)*
 
 ### Pilares de Produção & Segurança
 
