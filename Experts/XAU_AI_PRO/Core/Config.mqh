@@ -548,6 +548,28 @@ input int  OperatorBriefSeconds   = 300;    // intervalo do resumo (s)
 input bool   EnableTrailingATR  = true;
 input double ATRMultiplier      = 1.2;
 
+// v1.2.321 (11/12/2026) - P1.3805: O TRAILING REENVIAVA O STOP A CADA TICK.
+// MEDIDO em 10/12/2026 no journal do terminal (Logs\, canal Trades): 914
+// linhas "modify #" num unico dia - cerca de 305 pedidos de modificacao para
+// 2 posicoes abertas - e 13 respostas "no changes". Causa:
+// TrailingStopATR (Core/PositionManager.mqh) calculava
+// newSL = preco +/- ATRMultiplier*ATR a cada tick e so exigia que o novo SL
+// fosse MELHOR que o anterior por meia duzia de pontos. Com o preco a andar a
+// favor, o pedido saia praticamente a cada tick - e cada pedido e uma ida ao
+// servidor, com risco de throttle do broker.
+//
+// Aqui passa a existir um PASSO MINIMO, medido como fraccao da propria
+// distancia de trailing (portanto em ATR, nao em pontos colados a um ativo):
+// o stop so e reenviado quando ganha pelo menos `TrailingStepATRFraction` x
+// trailDistance em relacao ao stop que a posicao ja tem. `0` desliga o passo
+// e devolve exactamente o comportamento anterior (um reinvio por tick).
+//
+// O que isto NAO faz: nao afasta o stop do preco de forma permanente - a
+// distancia de trailing continua a ser ATRMultiplier*ATR; o que muda e o
+// instante em que o novo degrau e enviado, no maximo um passo atras. Nao
+// mexe em risco por operacao, lote, alvo, spread nem em regra de entrada.
+input double TrailingStepATRFraction = 0.20;  // passo minimo do trailing (fraccao do ATR; 0 = desliga)
+
 //==================================================
 // PARCIAL
 //==================================================
@@ -811,6 +833,29 @@ input bool   AIHasSignalAuthority = true;
 input double AIAuthorityMinScore  = 75.0;
 
 //----------------------------------------------
+// IA QUE RESPONDE POR CLASSE, NAO PELO ATIVO (20/12/2026 - R20)
+//----------------------------------------------
+// MEDIDO em 20/12/2026 nos ficheiros MQL5\Files\Data\prediction_BTCUSD.json,
+// prediction_ETHUSD.json e prediction_SOLUSD.json: o campo "reason" diz, nos
+// tres, que o modelo do PROPRIO ativo foi reprovado na validacao
+// walk-forward ("1/5", "1/5" e "0/5 folds com expectancy > +0.0000 e >= 300
+// sinais") e que a resposta e do modelo de CLASSE "MULTI_CRYPTO"
+// ("class_model":"MULTI_CRYPTO"). As metricas publicadas sao as da classe e
+// sao identicas nos tres ficheiros (edge=0.18162738061888312,
+// accuracy=0.5149607139, 5/5 folds positivos) - nao sao metricas do ativo.
+//
+// O QUE ISSO SIGNIFICA PARA A DECISAO: um score de 39-43 vindo de um modelo
+// de classe nao e evidencia sobre BTCUSD, ETHUSD ou SOLUSD; e evidencia sobre
+// a cesta inteira. Deixar esse numero alimentar a autoridade da IA e tratar
+// como "a IA opinou" o que nao e uma opiniao sobre o ativo.
+//
+// REGRA: com true, a IA que responde por classe NAO assume a decisao e a
+// entrada e recusada com o motivo na linha - sem cair para o tecnico, porque
+// nao ha evidencia para decidir em nenhum dos dois sentidos.
+// false = comportamento anterior (score de classe vale como score).
+input bool   BlockClassModelAI    = true;
+
+//----------------------------------------------
 // IA SEM MODELO PUBLICADO x TECNICO (11/11/2026)
 //----------------------------------------------
 // ORDEM DO DONO (11/11/2026): "o EA nao pode ser exclusivo para XAUUSD".
@@ -1015,6 +1060,24 @@ input double MaxCostPctOfTarget  = 20.0;   // custo maximo como % do alvo (0 = d
 input double MaxCostPctOfRisk    = 40.0;   // custo maximo como % do risco (0 = desliga)
 input double CommissionPerLotUsd = 0.0;    // comissao ida e volta por lote, em US$
 input int    CostGateLogSec      = 300;    // throttle do log [COST] por simbolo
+
+//--------------------------------------------------
+// v1.2.342 (17/12/2026) - R4: O CUSTO PASSA A SER JULGADO POR VALOR ESPERADO
+//--------------------------------------------------
+// A regra percentual acima responde "quanto do alvo o custo come" e NAO
+// responde "esta entrada paga o custo", porque ignora a probabilidade de o
+// alvo ser atingido. O valor esperado por entrada e
+//
+//    EV = p*alvo - (1-p)*risco - custo
+//
+// com `p` medido pela simulacao da propria entrada (probability_success), nao
+// estimado aqui. Com `EnableCostEVGate=true` e p medivel, o veredicto do
+// portao passa a ser `EV >= MinCostEVUsd`; quando a simulacao nao devolve
+// probabilidade, o portao cai na regra percentual - nunca fica mais frouxo do
+// que ja era. `MinCostEVUsd = 0` exige expectativa NAO negativa depois do
+// custo; subir o valor aperta, e so nessa direcao o desenho permite.
+input bool   EnableCostEVGate    = true;   // Julga o custo por EV (usa p da simulacao)
+input double MinCostEVUsd        = 0.0;    // EV minimo aceite por entrada, em US$ (0 = nao negativo)
 
 //==================================================
 // INDICADORES
@@ -1228,6 +1291,90 @@ bool SymbolExcluido(string symbol)
    }
 
    return false;
+}
+
+//==================================================
+// SIMBOLOS QUE PODEM RECEBER ORDEM (decisao do dono, 09/12/2026: BTCUSD e ETHUSD)
+//==================================================
+// MEDIDO em 06/12/2026, conta real 391773676, build v1.2.267: 3 entradas
+// SOLUSD do EA (0,05 lote, magic 2026001) fecharam no mesmo segundo em que
+// abriram, -0,24 -0,24 -0,23 USD, porque o spread (47 pts) era maior que o
+// stop automatico do vigia (45 pts). O dono decidiu entao: "operar so btcusd".
+//
+// v1.2.295 (09/12/2026) - P1.3789: A OMISSAO DESTA INPUT MATAVA O ETHUSD EM
+// SILENCIO. Em 09/12/2026 o dono decidiu operar BTCUSD **e** ETHUSD, mas o
+// valor COMPILADO continuou "BTCUSD". MEDIDO no journal do ETHUSD as
+// 09:21:00 desse dia:
+//   "[RISK] SIMBOLO FORA DA LISTA | ETHUSD | permitidos=BTCUSD | nenhuma
+//    ordem enviada"
+// O template do grafico dizia "BTCUSD,ETHUSD" e o EA arrancou com "BTCUSD":
+// um reload ou restauro de perfil repoe o valor compilado, portanto a omissao
+// no codigo vence sempre o template. Isto nunca foi um veto de risco - era
+// uma lista de UMA entrada a bloquear um simbolo que o dono autorizou.
+// A omissao passa a espelhar a decisao do dono, e OnInit publica a lista em
+// vigor na linha [ALLOWLIST] para que a divergencia nunca mais fique muda.
+//
+// `EnableMultiSymbol`/`Symbols` dizem o que o EA AVALIA; esta input diz o que
+// ele pode EXECUTAR, e por isso vale tambem para os canais externos
+// (CopilotHub BUY/SELL/AI_ENTRY) e para qualquer grafico reaproveitado.
+// A guarda vive em ExecuteTrade (Core/ExecutionEngine.mqh).
+// Formato: lista separada por virgulas, sem distincao de maiusculas, aceita
+// SIMBOLO ou SIMBOLO:motivo. Sufixo do broker (BTCUSD.m / BTCUSD_X) aceite.
+// Vazio = sem restricao (comportamento anterior).
+input string TradeSymbolAllowlist = "BTCUSD,ETHUSD";
+
+//--------------------------------------------------
+// true quando `symbol` esta autorizado a receber ordem.
+//--------------------------------------------------
+bool SymbolAllowedToTrade(string symbol)
+{
+   if(symbol == "")
+      return(false);
+
+   string lista = TradeSymbolAllowlist;
+   StringTrimLeft(lista);
+   StringTrimRight(lista);
+
+   if(lista == "")
+      return(true);
+
+   string entries[];
+   int total = StringSplit(lista, ',', entries);
+
+   for(int i = 0; i < total; i++)
+   {
+      string item = entries[i];
+      StringTrimLeft(item);
+      StringTrimRight(item);
+
+      if(item == "")
+         continue;
+
+      string kv[];
+      StringSplit(item, ':', kv);
+      string nome = kv[0];
+      StringTrimLeft(nome);
+      StringTrimRight(nome);
+
+      if(nome == "")
+         continue;
+
+      if(StringCompare(nome, symbol, false) == 0)
+         return(true);
+
+      // Sufixo do broker: BTCUSD.m, BTCUSD_X, BTCUSD-5.
+      int n = StringLen(nome);
+
+      if(StringLen(symbol) > n && StringCompare(StringSubstr(symbol, 0, n), nome, false) == 0)
+      {
+         string sep = StringSubstr(symbol, n, 1);
+
+         if(sep == "." || sep == "_" || sep == "-" || sep == "#")
+            return(true);
+      }
+   }
+
+   return(false);
 }
 
 //==================================================
@@ -1530,7 +1677,7 @@ input double StoplessArmATRMult      = 0.8;    // anda X ATR a favor -> arma o s
 input int    StoplessArmMinPoints    = 30;     // piso do gatilho, em pontos
 input double StoplessLockATRMult     = 0.35;   // stop nasce X ATR ALEM da entrada
 input int    StoplessLockMinPoints   = 10;     // piso do lucro travado, em pontos
-input int    StoplessEmergencyPoints = 0;      // 0 = auto (R x StoplessEmergencyRMult); >0 fixo em pontos
+input int    StoplessEmergencyPoints = 0;      // 0 = auto (R x StoplessEmergencyRMult); >0 fixo em pontos; -1 = vigia DESLIGADO
 
 //----------------------------------------------
 // TETO DE PERDA EM R PARA A POSICAO SEM STOP (v1.2.29 - 30/10/2026)
@@ -1663,6 +1810,10 @@ double RiscoAbertoUSD()
 
 // Risco efetivo da PROXIMA entrada, em moeda da conta.
 // 0 = envelope cheio (a execucao recusa a entrada).
+// v1.2.339 (17/12/2026) - R3: RiscoPorTradeUsd() passa a precisar do tecto
+// (RiskCapPerTradeUsd), que e' definido mais abaixo neste mesmo ficheiro.
+double RiskCapPerTradeUsd();
+
 double RiscoPorTradeUsd()
 {
    double risco = RiskPerTradeUsd;
@@ -1682,6 +1833,22 @@ double RiscoPorTradeUsd()
 
    if(pisoMicroRisco > 0.0 && risco < pisoMicroRisco)
       risco = pisoMicroRisco;
+
+   // v1.2.339 (17/12/2026) - R3 (decisao do DONO em 17/12): O ORCAMENTO E O
+   // TECTO PASSAM A SER O MESMO NUMERO.
+   // MEDIDO no journal de 17/12 as 14:22:54 e 19:02:25: a regra percentual
+   // anunciava risco NOMINAL de 62.20 USD (0.500% de 12 439.12) e o MESMO ciclo
+   // cortava o lote por RiskCapPerTradeUsd()=3.00 USD - 95% do orcamento
+   // declarado nunca chegava a ser usado e o "risco por operacao" publicado era
+   // um numero que nao governava lote nenhum.
+   // A partir daqui o risco que dimensiona o lote e o MENOR entre a regra e o
+   // tecto, e o [RISCO EM VIGOR] publica os dois numeros e o corte.
+   // NAO AUMENTA RISCO: tecto=0 devolve exactamente a regra anterior; qualquer
+   // valor positivo so pode BAIXAR o orcamento.
+   double tectoOrcamento = RiskCapPerTradeUsd();
+
+   if(tectoOrcamento > 0.0 && risco > tectoOrcamento)
+      risco = tectoOrcamento;
 
    if(risco <= 0.0 || MaxTotalRiskPercent <= 0.0)
       return(risco);
@@ -1778,6 +1945,22 @@ input double MaxRiskPerTradeUsd = 1.5;   // perda maxima REAL por operacao (0 = 
 input bool   BlockWhenMinLotExceedsRiskCap = false;  // 25/11 DONO: true -> false. Com tecto de 1.50 e lote minimo 0.01 o risco do lote minimo passa do tecto; false LIBERA a entrada com aviso em vez de calar o simbolo
 
 //==================================================
+// R2 (17/12/2026) - GATE DE EDGE MEDIDO - decisao do DONO em 17/12
+//--------------------------------------------------
+// Substitui a ausencia de criterio de resultado na decisao de entrada. Medido
+// antes de escrever: [EDGE] conta | T=102 W=32 WR=31.4% | PF=0.32 | EP=-0.68 USD
+// (17/12/2026 19:09, build v1.2.339). PF 0.32 contra os 1.20 do protocolo.
+// Amostra abaixo de EdgeGateMinSample fica em OBSERVACAO (o numero e ruido e um
+// simbolo novo nunca estrearia); acima disso, PF abaixo do minimo NAO recebe
+// entrada nova. So RESTRINGE: nenhum lote, alvo, stop ou limite e aumentado.
+//==================================================
+input bool   EnableEdgeGate          = true;    // liga o portao de expectancia medida
+input double EdgeGateMinProfitFactor = 1.0;     // PF minimo para autorizar entrada nova
+input int    EdgeGateMinSample       = 30;      // amostra minima para o PF valer como prova
+input int    EdgeGateHistoryDays     = 90;      // janela de medicao (dias)  // R16 19/12/2026: 180 -> 90. MEDIDO: as 114 operacoes da janela estao TODAS entre 08/12 e 19/12 (11 dias), portanto hoje este numero nao muda nada - e um TECTO para o futuro, nao um afrouxamento. 90 dias a ~10 operacoes/dia ainda alcanca a amostra minima de 30; abaixo de ~50 dias o gate ficaria em OBSERVACAO para sempre, que seria desliga-lo por tabela. O corte real da amostra velha e o selo de configuracao (Core/EdgeGate.mqh, R16).
+input bool   EdgeGateUseEpoch         = false;   // R18 20/12/2026 (decisao do dono): false = o gate julga o historico todo da janela; true = volta a cortar no selo de configuracao (comportamento do R16)
+
+//==================================================
 // TECTO DE RISCO EM CONTA MICRO (v1.2.219 - 23/11/2026)
 //==================================================
 // DECISAO DO DONO (23/11/2026): "4,13 USD so comporta 0,01 lote; o EA pode
@@ -1849,6 +2032,100 @@ double RiskCapPerTradeUsd()
 }
 
 //==================================================
+// TECTO DE RISCO EM PONTOS PARA POSICAO SEM STOP (P1.3848 - 13/12/2026)
+//==================================================
+// FONTE UNICA desta formula. Nasceu em Core/PositionManager.mqh (v1.2.256) e
+// mudou-se para aqui porque o Core/ExecutionEngine.mqh e' incluido ANTES
+// daquele ficheiro e tem de medir o MESMO tecto ANTES de abrir a ordem.
+//
+// Devolve quantos PONTOS o orcamento RiskCapPerTradeUsd() permite perder para
+// este volume, ja com reserva para o custo de sair a mercado (spread x 1.5).
+//   0.0 = sem tecto aplicavel (orcamento desligado ou ficha do simbolo sem
+//         tick_value/tick_size) -> nao aperta nada.
+//   1.0 = o orcamento nao paga nem a saida a mercado -> a posicao nasceria
+//         morta e o VIGIA fecha-la-ia ao primeiro tick.
+// O P1.3848 e' precisamente sobre esse 1.0: nenhuma entrada passa a existir
+// com um tecto que nao paga o spread (ver o bloco no ExecutionEngine).
+#define CAP_TECTO_SPREAD_RESERVA   1.5   // folga da reserva (o mesmo valor do vigia)
+#define CAP_TECTO_MIN_SPREAD_MULT  1.5   // folga minima exigida sobre o spread (a MESMA da reserva)
+
+double StoplessCapPointsForVolume(string symbol, double point, double volume)
+{
+   double capUsd = RiskCapPerTradeUsd();
+
+   if(capUsd <= 0.0 || point <= 0.0 || volume <= 0.0)
+      return(0.0);
+
+   double tickSize  = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tickValue = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
+
+   if(tickSize <= 0.0 || tickValue <= 0.0)
+      return(0.0);
+
+   double usdPorPonto = tickValue * (point / tickSize) * volume;
+
+   if(usdPorPonto <= 0.0)
+      return(0.0);
+
+   double spreadPts = 0.0;
+   double ask = SymbolInfoDouble(symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(symbol, SYMBOL_BID);
+
+   if(ask > 0.0 && bid > 0.0 && ask > bid)
+      spreadPts = (ask - bid) / point;
+
+   double reservaUsd = spreadPts * usdPorPonto * CAP_TECTO_SPREAD_RESERVA;
+   double orcamento  = capUsd - reservaUsd;
+
+   if(orcamento <= 0.0)
+      return(1.0);   // nem o custo de sair cabe
+
+   return(orcamento / usdPorPonto);
+}
+
+// P1.3848: qual o MAIOR volume (<= pedido, multiplo do step e nunca abaixo do
+// lote minimo) cujo tecto em pontos ainda cobre alvoPts. O alvo e o MAIOR
+// entre o custo de sair a mercado (spread x 1.5) e o 1R que a estrategia
+// anuncia: reduzir o volume reduz o valor do ponto, portanto a reserva de
+// saida em USD desce e o tecto em pontos sobe - a procura tem um so sentido.
+//   0.0 = nem o lote minimo cabe no orcamento -> a entrada tem de ser recusada.
+// Devolve o proprio volume quando nao ha tecto aplicavel (nada a reduzir).
+double VolumeComTectoViavel(string symbol, double point, double volume, double alvoPts)
+{
+   if(volume <= 0.0 || point <= 0.0 || alvoPts <= 0.0)
+      return(volume);
+
+   double minL = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
+   double step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
+
+   if(step <= 0.0)
+      step = minL;
+
+   if(step <= 0.0 || minL <= 0.0)
+      return(volume);
+
+   double v = MathFloor(volume / step + 1e-8) * step;
+
+   for(int i = 0; i < 4096; i++)
+   {
+      if(v < minL - 1e-8)
+         break;
+
+      double tecto = StoplessCapPointsForVolume(symbol, point, v);
+
+      if(tecto <= 0.0)             // sem tecto aplicavel: nada a reduzir
+         return(v);
+
+      if(tecto >= alvoPts - 1e-8)
+         return(v);
+
+      v -= step;
+   }
+
+   return(0.0);
+}
+
+//==================================================
 // REGIME DE RISCO EM VIGOR (11/11/2026 - P0)
 //==================================================
 // MEDIDO no journal vivo de 11/11/2026, tres vezes (03:15:03, 09:41:24,
@@ -1885,10 +2162,23 @@ void DeclararRegimeDeRisco()
       aviso = " | ATENCAO: risco por trade desligado (RiskPerTradePercent=0 e RiskPerTradeUsd=0)";
    }
 
-   double pctSaldo = (saldo > 0.0 ? 100.0 * risco / saldo : 0.0);
+   // v1.2.339 (17/12/2026) - R3: a linha passa a publicar TRES numeros distintos
+   // em vez de dois confundidos - valor da REGRA, ORCAMENTO em vigor (o menor
+   // entre a regra e o tecto) e TECTO. Antes, "risco NOMINAL da regra" levava o
+   // valor da regra e "risco REAL" repetia o tecto, sem dizer que havia corte.
+   double regraValor = RiskPerTradeUsd;
 
-   PrintFormat("[RISCO EM VIGOR] regra=%s | risco por trade=%.2f USD (%.3f%% do saldo) | saldo=%.2f | equity=%.2f | teto por operacao=%.2f%% do saldo | teto absoluto=%.2f%s",
-               regra, risco, pctSaldo, saldo, equity, MaxRiskPerTradePercentCap, RiskCapPerTradeUsd(), aviso);
+   if(RiskPerTradePercent > 0.0 && saldo > 0.0)
+      regraValor = saldo * RiskPerTradePercent / 100.0;
+
+   string corte = "";
+
+   if(regraValor > risco + 0.0000001)
+      corte = " | CORTE=o tecto manda: a regra pede " + DoubleToString(regraValor, 2) +
+              " USD e o orcamento em vigor e " + DoubleToString(risco, 2) + " USD";
+
+   PrintFormat("[RISCO EM VIGOR] regra=%s | valor da regra=%.2f USD (%.3f%% do saldo) | ORCAMENTO por operacao=%.2f USD (=MENOR(regra,tecto)) | saldo=%.2f | equity=%.2f | teto por operacao=%.2f%% do saldo (MaxRiskPerTradePercentCap) | teto absoluto=%.2f USD (RiskCapPerTradeUsd)%s",
+               regra, regraValor, (saldo > 0.0 ? 100.0 * regraValor / saldo : 0.0), risco, saldo, equity, MaxRiskPerTradePercentCap, RiskCapPerTradeUsd(), aviso, corte);
 }
 
 //==================================================

@@ -212,13 +212,42 @@ ENUM_ASSET_CLASS AssetClassOf(string symbol="")
 // Fronteiras (UTC, aproximadas - sao janelas de liquidez, nao de relogio):
 //   00-07 Asia | 07-12 Londres | 12-21 Nova Iorque | 21-24 pos-NY
 //==================================================
-ENUM_SESSION_BUCKET SessionBucketNow()
+bool SessionIsWeekend()
 {
    MqlDateTime tm;
 
    TimeToStruct(TimeGMT(), tm);
 
-   if(tm.day_of_week == 0 || tm.day_of_week == 6)
+   return(tm.day_of_week == 0 || tm.day_of_week == 6);
+}
+
+//==================================================
+// P1.3672 (06/12/2026) - DELTA: CRIPTO NAO FECHA AO FIM DE SEMANA.
+//
+// MEDIDO a 06/12/2026 (domingo) no journal, grafico BTCUSD:
+//   [GLOBAL] BTCUSD | classe=CRIPTO | sessao=FECHADO GMT=20:21 | lote x0.50
+// A sessao era dada como FECHADA porque a unica coisa que a funcao olhava era
+// day_of_week 0/6. A cripto negocia 24/7 - o mesmo build tem
+// EnableCryptoNoDailyBrake a desligar os FREIOS diarios desta classe - e ao
+// mesmo tempo o lote era cortado a metade por um calendario de bolsa. Duas
+// regras do mesmo produto a contradizerem-se no mesmo ciclo.
+//
+// CORRECAO: para ASSET_CRYPTO o dia da semana deixa de fechar a sessao e a
+// janela passa a ser decidida apenas pela HORA GMT (a mesma TimeGMT() que o
+// resto do ficheiro ja usa em GmtHourNow). Para as outras classes nada muda:
+// fim de semana continua SESSION_CLOSED.
+//
+// O lote de cripto ao fim de semana fica limitado a SessionLotLate em
+// SessionLotFactor, porque a profundidade de um domingo e menor do que a de
+// uma quinta-feira a mesma hora, mesmo com o mercado aberto.
+//==================================================
+ENUM_SESSION_BUCKET SessionBucketNow(const string symbol="")
+{
+   MqlDateTime tm;
+
+   TimeToStruct(TimeGMT(), tm);
+
+   if(SessionIsWeekend() && AssetClassOf(symbol) != ASSET_CRYPTO)
       return(SESSION_CLOSED);
 
    if(tm.hour < 7)
@@ -249,7 +278,9 @@ double SessionLotFactor(string symbol="")
    if(symbol == "")
       symbol = _Symbol;
 
-   ENUM_SESSION_BUCKET b = SessionBucketNow();
+   // P1.3672: a sessao e julgada para o SIMBOLO pedido, nao para o simbolo do
+   // grafico (a varredura avalia simbolos que nao sao o _Symbol).
+   ENUM_SESSION_BUCKET b = SessionBucketNow(symbol);
    ENUM_ASSET_CLASS    c = AssetClassOf(symbol);
 
    double f = 1.0;
@@ -272,6 +303,13 @@ double SessionLotFactor(string symbol="")
    {
       f *= SessionLotExoticOffHours;
    }
+
+   // P1.3672: a cripto nao fecha ao fim de semana, por isso a sessao passou a
+   // ser decidida pela hora GMT. O lote de sabado/domingo fica limitado a
+   // SessionLotLate: mercado aberto nao significa a mesma profundidade de um
+   // dia util a mesma hora.
+   if(c == ASSET_CRYPTO && SessionIsWeekend() && f > SessionLotLate)
+      f = SessionLotLate;
 
    if(f <= 0.0)
       f = SessionLotFloor;
@@ -633,7 +671,7 @@ void GlobalScenarioLog(string symbol, string contexto="")
 
    Print("[GLOBAL] ", symbol,
          " | classe=", AssetClassToString(AssetClassOf(symbol)),
-         " | sessao=", SessionBucketToString(SessionBucketNow()),
+         " | sessao=", SessionBucketToString(SessionBucketNow(symbol)),
          " GMT=", TimeToString(TimeGMT(), TIME_MINUTES),
          " | lote x", DoubleToString(SessionLotFactor(symbol), 2),
          " | exp ", base, "=", DoubleToString(rBase, 2),

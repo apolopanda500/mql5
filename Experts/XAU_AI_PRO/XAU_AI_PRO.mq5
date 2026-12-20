@@ -1,11 +1,1198 @@
 //==================================================
 
-// XAU_AI_PRO v1.2.269
+// XAU_AI_PRO v1.2.354
 //==================================================
 
 #property strict
+
+// v1.2.329 (12/12/2026) - P1.3830: O MODULO DA BASE DE DADOS DO ENTERPRISE DEIXA
+// DE DEPENDER DA DLL E PASSA A USAR A API NATIVA DO MQL5.
+// MEDIDO por leitura integral de Enterprise/DatabaseManager.mqh (248 linhas) em
+// 12/12/2026 21:56, com o forward a correr v1.2.328: o modulo tinha as quatro
+// funcoes do sqlite3 ligadas por #import (desligadas por macro desde o P1.3819) e
+// montava um caminho ABSOLUTO com TERMINAL_DATA_PATH. A regra da API nativa foi
+// medida no P1.3823: nome relativo a MQL5\Files abre, caminho absoluto devolve
+// erro 5002. Logo o modulo nunca gravou um byte em build nenhum: com a macro
+// desligada dizia [DATABASE] DESATIVADA, e com a macro ligada o EA crashava no
+// arranque por ABI errada (P1.3819, Access violation em sqlite3_open).
+// CORRECAO: (a) o #import e as quatro funcoes stubs saem do ficheiro - medido que
+// nenhum outro ficheiro da arvore as chama; (b) a ligacao passa a DatabaseOpen/
+// Execute/Prepare/Bind/Read/Finalize/Close, as mesmas do TradeLoggerSQLite desde o
+// P1.3823; (c) o caminho passa a ser nome RELATIVO a MQL5\Files; (d) o ficheiro
+// do modulo passa a ser <DatabasePath>_enterprise.db, porque a tabela trades daqui
+// tem 12 colunas e a do logger tem 13 (no mesmo ficheiro o CREATE TABLE IF NOT
+// EXISTS nao corrigiria nada e todos os INSERT falhariam); (e) o Connect respeita
+// o input EnableDatabase, que com a DLL nunca chegava a ser um problema; (f) sai o
+// guarda de backtest que existia porque a DLL nao estava no agente do tester;
+// (g) os INSERT/UPDATE passam a ser parametrizados, porque um apostrofo no simbolo
+// ou no comentario corrompia o SQL concatenado; (h) PRAGMA busy_timeout=1500, como
+// no P1.3826. A API publica da classe nao mudou, portanto os chamadores deste
+// ficheiro nao mudam uma linha. Nenhum limite, lote, alvo, stop, spread, preco,
+// RR, confianca de IA, regra de entrada ou de saida foi alterado: e registo de
+// dados, nao decisao de trading.
+// As SEIS fontes de identidade passam a 1.2.329 / 1.529.
+
+// v1.2.328 (12/12/2026) - P1.3829: UM INSERTO QUE FALHAVA NA PREPARACAO
+// DECLARAVA-SE GRAVADO.
+// MEDIDO por leitura integral de Monitoring/TradeLoggerSQLite.mqh (456 linhas)
+// em 12/12/2026 21:50, com o forward a correr v1.2.327 nos dois graficos: os dois
+// ramos de falha de InsertTradeOnce faziam
+//   int e = GetLastError();  ...  return(e);
+// e, se o GetLastError viesse 0, a funcao devolvia 0 - que e o codigo de SUCESSO
+// para o chamador (InsertTrade: if(err == 0) return(true)). O trade ficava dado
+// como GRAVADO e o bloco de fecho de deal imprimia historico gravado sem uma
+// linha escrita. E a mentira simetrica do defeito que o P1.3824 corrigiu: antes
+// era uma verdade que nao se via, aqui era uma gravacao que nao existia.
+// CORRECAO no mesmo ficheiro: (a) os dois ramos substituem 0 por
+// XAI_DB_ERRO_MUDO (-1) e o valor 0 passa a significar EXCLUSIVAMENTE sucesso;
+// (b) as duas linhas de erro passam a nomear o ticket; (c) a recusa muda por
+// base fechada, em InsertTrade e em GetTradeByTicket, passa a imprimir com o
+// ticket; (d) a falha que nao e contencao em InsertTrade passa a dizer que so
+// 5605 e repetido. Nada disto muda o que e gravado nem quando: muda o codigo de
+// retorno e o rasto. A API publica (STradeRecord, TradeLoggerSQLiteInit/Log/
+// Shutdown) nao mudou.
+// Nenhum limite, lote, alvo, stop, spread, preco, RR, confianca de IA, regra de
+// entrada ou de saida, ou parametro de risco foi alterado.
+// Higiene de fim de linha no mesmo build (F4): os 3 LF soltos do
+// Enterprise/VersionManager.mqh, entre literais do changelog, passaram a CRLF;
+// e um CR solto neste ficheiro (linha em branco do bloco v1.2.279) foi limpo.
+// Nenhum byte de codigo mudou por causa disso.
+// As SEIS fontes de identidade passam a 1.2.328 / 1.528.
+
+// v1.2.327 (12/12/2026) - P1.3826: A GRAVACAO DO HISTORICO PASSA A ESPERAR
+// PELA BASE EM VEZ DE PERDER A LINHA.
+// MEDIDO em 12/12/2026 num teste isolado, com base propria
+// (XAI_SQLITE_ISOLADO.db, apagada no fim) e um script que NAO negocia:
+//   (1) DatabaseOpen aceita apenas nomes RELATIVOS a MQL5\Files; com caminho
+//       absoluto devolve handle invalido e erro 5002;
+//   (2) DUAS instancias do terminal abrem o MESMO ficheiro em paralelo, com
+//       handles distintos, logo partilhar o .db nao e' erro de desenho;
+//   (3) com um BEGIN IMMEDIATE aberto na instancia A, a escrita da instancia B
+//       devolve 5605 (SQLITE_BUSY) de forma INSTANTANEA - espera medida 0 ms -
+//       porque o SQLite nativo do MQL5 arranca sem busy timeout;
+//   (4) PRAGMA busy_timeout=1500 e' aceite por DatabaseExecute e, medido, a
+//       mesma escrita passa a esperar 1719 ms antes de devolver 5605.
+// Consequencia no EA: quando os dois graficos fecham um deal no mesmo instante,
+// o INSERT de um deles podia falhar em 5605 e a linha era PERDIDA - sem espera
+// e sem retry, restando apenas a linha de erro que o P1.3825 acrescentou.
+// CORRECCAO em Monitoring/TradeLoggerSQLite.mqh: Connect() aplica
+// PRAGMA busy_timeout=500; o INSERT antigo foi dividido em InsertTradeOnce()
+// (uma tentativa, devolve o codigo de erro) e InsertTrade() (4 tentativas com
+// 100 ms de pausa, que SO' repete em 5605). Qualquer outro erro devolve false
+// de imediato, como antes.
+// Custo delimitado: 500 ms x 4 + 100 ms de pausa ~= 2,4 s no pior caso, UMA
+// vez por deal fechado; o caminho normal nao paga nada. O nome do ficheiro, o
+// layout do .db, as colunas e o historico existente NAO foram alterados.
+// Nenhum limite, lote, alvo, stop, spread, preco, RR, confianca de IA, regra de
+// entrada ou de saida, ou parametro de risco foi alterado.
+// As SEIS fontes de identidade passam a 1.2.327 / 1.527.
+// v1.2.326 (12/12/2026) - P1.3825: A HORA GRAVADA NO HISTORICO ERA A DA
+// ESCRITA, NAO A DO NEGOCIO.
+// MEDIDO por leitura do bloco de fecho de deal em 12/12/2026 19:55, com o
+// forward a correr v1.2.325 nos dois graficos: a linha de historico fazia
+//   rec.time = TimeCurrent();
+// TimeCurrent() e' o instante do PROCESSAMENTO, nao o instante do negocio.
+// Quando a transaccao de fecho chega atrasada (retry, reconexao, fila do
+// servidor), a linha fica datada do momento em que o EA a viu e nao do
+// momento em que o deal aconteceu.
+// E' exactamente a mesma classe de defeito que o P1.3823 corrigiu em
+// rec.sl/rec.tp: o campo existe, o INSERT liga-o, e o preenchimento nao vem
+// da origem. Aqui a origem e' DEAL_TIME, a hora do proprio deal.
+// CORRECCAO: rec.time passa a (datetime)HistoryDealGetInteger(deal, DEAL_TIME).
+// Nenhum limite, lote, alvo, stop, spread, preco, RR, confianca de IA, regra
+// de entrada ou de saida, ou parametro de risco foi alterado: muda a hora
+// escrita numa tabela de registo, nada mais.
+// As SEIS fontes de identidade passam a 1.2.326 / 1.526.
+// v1.2.325 (12/12/2026) - P1.3824: A GRAVACAO DO HISTORICO PASSA A DEIXAR
+// RASTRO NO JOURNAL, EM VEZ DE SO' A AUSENCIA DE ERRO.
+// MEDIDO por inspeccao do Monitoring/TradeLoggerSQLite.mqh em 12/12/2026, com o
+// forward ja' a correr v1.2.324 nos dois graficos, sem tocar no terminal:
+//   (1) Connect() imprime SEMPRE que falha a abrir a base e quando o
+//       CREATE TABLE falha;
+//   (2) InsertTrade() imprime nas falhas de PREPARE, BIND e STEP;
+//   (3) InsertTrade() devolve false SEM IMPRIMIR NADA quando a base nao esta
+//       ligada ("if(!m_connected || m_db_handle == INVALID_HANDLE)
+//       return(false);");
+//   (4) o caminho de SUCESSO nao imprime NADA.
+// O P1.3823 ligou a gravacao mas deixou-a muda no caso bom e muda na recusa
+// silenciosa, logo a prova de que o historico estava a ser gravado era
+// INDIRECTA: o ficheiro aparecer em MQL5\Files e nenhuma das linhas de erro
+// aparecer no journal. Este build fecha a lacuna onde a decisao acontece - o
+// bloco de fecho de deal do EA - e NAO toca no modulo de gravacao.
+// O QUE MUDOU NO BLOCO: o caminho passa a ser calculado UMA vez, ANTES do if
+// (histPath), porque as tres saidas passam a nomea-lo; a recusa do logger
+// ganha linha propria com ticket, simbolo, lucro e base; a gravacao BEM
+// SUCEDIDA ganha linha propria com os mesmos campos; e o caso "interruptor
+// ligado e base fechada" deixa de cair no vazio e diz que nao gravou e porque.
+// As linhas novas comecam todas por "[SQLITE] historico", o que torna o filtro
+// do journal trivial e a prova positiva imediata.
+// Nenhum limite, lote, alvo, stop, spread, preco, RR, confianca de IA, regra de
+// entrada ou de saida, ou parametro de risco foi alterado: um Print a mais no
+// fecho de deal nao move a decisao de negociacao.
+// As SEIS fontes de identidade passam a 1.2.325 / 1.525.
+// v1.2.324 (12/12/2026) - P1.3823: A BASE DE DADOS SAI DO PORTAO FECHADO E
+// PASSA A GRAVAR O HISTORICO, SEM DLL E SEM PERMISSAO DE DLL.
+// MEDIDO em 12/12/2026 entre 19:24 e 19:35 no agente do Strategy Tester
+// (127.0.0.1:3000, build 6380), em cinco runs isolados, nenhum no forward:
+//   (1) #import "sqlite3.dll", run 7718547067531659428:
+//       sqlite3_libversion_number devolve 3045003 (a DLL carrega e executa) e
+//       sqlite3_open mata o processo com "Access violation at
+//       0x0000000000000000" MESMO com o 2o parametro long de 8 bytes: o MQL5
+//       entrega NULL como sqlite3**. A hipotese do P1.3819 (largura do
+//       parametro) estava incompleta. Via #import: FECHADA.
+//   (2) API nativa Database*, run 7718548618693225653: caminho ABSOLUTO devolve
+//       INVALID_HANDLE com erro 5002 (nome de ficheiro invalido). Sem crash.
+//   (3) run 7718548951245717920: nome RELATIVO abre, cria, escreve e le.
+//   (4) run 7718549264814770987: subpasta (mesmo inexistente) e raiz de
+//       MQL5\Files abrem; "..\Experts" e' RECUSADO com 5002; as QUATRO
+//       tabelas e as CINCO instrucoes reais do DatabaseManager correm sem
+//       alteracao (profit*100=1234 para 12.34, base com 24576 bytes).
+//   (5) run 7718549609897580511: o Monitoring/TradeLoggerSQLite.mqh do proprio
+//       projecto compila 0/0 e faz round-trip completo (BTCUSD, lucro 10.00,
+//       volume 0.01, origem PROBE, 16384 bytes).
+// CORRECAO: o include do TradeLoggerSQLite deixa de estar atras da macro
+// XAI_USE_TRADELOG_SQLITE. O motivo escrito no EA ("precisa de Database.mqh,
+// que nao existe") ja' tinha sido corrigido DENTRO do modulo no P2.11: o
+// SQLite e' nativo da linguagem e nao precisa de include nenhum. A gravacao
+// fica atras do input EnableDatabase (true nos dois graficos) e o caminho passa
+// a vir do input DatabasePath, que existia desde sempre e NUNCA era lido - o
+// DatabaseManager montava um caminho absoluto em Experts\XAU_AI_PRO\
+// Enterprise\Data que a via nativa recusa com 5002.
+// Dois defeitos de fidelidade corrigidos no mesmo bloco: a linha de historico
+// gravava SL=0 e TP=0 numa operacao que teve os dois (rec.sl e rec.tp nunca
+// eram preenchidos, apesar de a struct os ter e o INSERT os ligar) e a frase
+// [DATABASE] DESATIVADA dizia que a base nao era suportada sem nomear que o
+// historico passa a ser gravado pelo modulo nativo.
+// Nenhum limite, lote, alvo, stop, spread, preco, RR, confianca de IA, regra de
+// entrada ou de saida, ou parametro de risco foi alterado: liga-se um registo
+// de historico que o operador ja' tinha pedido por input.
+// As SEIS fontes de identidade passam a 1.2.324 / 1.524.
+// v1.2.323 (12/12/2026) - P1.3820: O TECTO DE LOTE IMPRIMIA 0.000 QUANDO NAO
+// HAVIA TECTO NENHUM.
+// MEDIDO no journal do expert em 12/12/2026 19:05:29 (BTCUSD e ETHUSD M15,
+// build v1.2.322, conta demo 1302510369): "[GROWTH] degrau=GRANDE |
+// saldo=12497.49 | alvo=5.50 USD | tecto lote=0.000 | alvo minimo
+// viavel(0.000 lote)=0.00 USD", duas vezes por arranque.
+// Lido como numero, 0.000 anuncia "nenhum lote permitido", que e' o oposto do
+// que o codigo faz: Management/GrowthPolicy.mqh GrowthLotCeiling() devolve 0.0
+// de proposito quando o degrau NAO tem tecto (o degrau GRANDE nao usa
+// GrowthSmallLotTarget/GrowthMediumLotTarget) e Core/ExecutionEngine.mqh so
+// clampa o lote quando tetoDegrau > 0.0. A coluna "alvo minimo viavel" tambem
+// saia sempre 0.00 sem tecto, porque GrowthMinViableTargetUsd recebia lote 0.
+// CORRECAO em Management/MoneyLadder.mqh: com tecto a linha fica igual ao que
+// era; sem tecto publica "tecto lote=SEM TECTO (o degrau X nao limita lote)" e
+// cala a coluna que nao descreve nada.
+// Nenhum limite, lote, alvo, stop, spread, preco, RR, confianca de IA, regra de
+// entrada ou de saida, ou parametro de risco foi alterado: muda apenas a linha
+// que o dono le.
+// As SEIS fontes de identidade passam a 1.2.323 / 1.523.
+// v1.2.323 (12/12/2026) - P1.3821: O PISO DA IA PASSA A DIZER O SENTIDO E O
+// TOKEN DO COPILOT SAI DO .chr.
+// MEDIDO em 12/12/2026 19:05 no forward vivo (conta demo 1302510369, BTCUSD e
+// ETHUSD M15, build v1.2.322): tres pontos por decidir, todos de CONFIGURACAO
+// e de SEGREDO, nenhum de logica de trading.
+//
+//  (1) PISO DA AUTORIDADE DA IA. Files\XAU_AI_PRO\ai_floor.txt = 30.0 sobre
+//      AIAuthorityMinScore = 70.0. O override a quente e' decisao do dono
+//      (v1.2.276) e NAO muda: continua a mandar o ficheiro. O que faltava era
+//      o SENTIDO - o journal dizia "valor=30.00 (override) | input=70.00" e
+//      nao nomeava que o ficheiro AFROUXAVA o piso em 40 pontos, ou seja, que
+//      autorizava a IA a falar pelo dono 40 pontos antes do input. A linha
+//      passa a publicar delta, direcao (AFROUXA/APERTA/IGUAL) e
+//      MinAIConfidence na MESMA linha, porque esse input tambem pode divergir
+//      entre graficos (30 num, 35 noutro) e nao saia em lado nenhum.
+//
+//  (2) TOKEN DO COPILOT. Era o ultimo segredo deste EA em texto claro no .chr
+//      do grafico - exactamente o que o P1.3818 tirou ao token do MCP. Passa a
+//      existir fonte em ficheiro privado, o mesmo padrao SecretFile:
+//        MQL5\Files\XAU_AI_PRO\secrets.d\copilot_token.txt   (8+ caracteres)
+//      A pasta Files/XAU_AI_PRO esta' no .gitignore, portanto o segredo nao e'
+//      versionado. O input CopilotHubToken continua a MANDAR quando tem 8+
+//      caracteres, logo nada quebra para quem ja' o tenha preenchido; a linha
+//      [COPILOT] canal passa a declarar a ORIGEM (nunca o valor), e o token
+//      pode ser apagado do .chr sem apagar o canal.
+//
+//  (3) Nao mexi em nada disto, e continua por decidir do lado do dono:
+//      MinAIConfidence por grafico (30/35) e o proprio valor do ai_floor.
+//      Nenhum limite, regra de entrada ou de saida, parametro de risco, lote,
+//      spread, alvo ou precificacao foi tocado.
+//
+// v1.2.322 (12/12/2026) - P1.3819: O P1.3817 DERRUBAVA O EA NO ARRANQUE E FOI
+// REVERTIDO. MEDIDO no journal do expert, conta demo 1302510369:
+//   06:11:08.113 [START] XAU_AI_PRO v1.2.321        (ETHUSD,M15)
+//   06:11:08.226 [DATABASE] DatabaseManager initialized
+//   06:11:11.353 Access violation at 0x0000000000000000 write to 0x0000000000000000
+//   06:11:17.589 / 06:11:17.670 / 06:11:19.349      (BTCUSD,M15, mesmo padrao)
+// Journal do terminal: "initializing of XAU_AI_PRO (ETHUSD,M15) failed with code
+// -1" e "expert XAU_AI_PRO (ETHUSD,M15) removed", e o mesmo no BTCUSD. As DUAS
+// instancias foram removidas dos graficos e o forward ficou PARADO.
+// A ultima linha util de cada arranque e' a do DatabaseManager: a violacao
+// acontece no caminho que o P1.3817 passou a compilar.
+// PROVA de que e' dentro do sqlite3_open: a pasta
+// Experts\XAU_AI_PRO\Enterprise\Data continua VAZIA e xau_ai_pro.db nunca
+// nasceu - o sqlite cria o ficheiro na propria chamada de open.
+// CAUSA: as assinaturas do #import nao correspondem a ABI x64. O C espera
+// int sqlite3_open(const char *filename, sqlite3 **ppDb) e escreve 8 bytes no
+// segundo parametro; a declaracao local usa int & (4 bytes). sqlite3_exec
+// declara string &errmsg onde o C espera char**, e sqlite3_errmsg esta'
+// declarada como a devolver string onde devolve const char*.
+// CORRECAO: Enterprise/DatabaseManager.mqh volta a ter a macro comentada, o que
+// repoe o comportamento do P1.58 - o EA carrega em qualquer terminal e o
+// Connect() publica 1 linha por sessao a dizer que a base esta ausente por
+// decisao de COMPILACAO. O MCP do P1.3818 (token em ficheiro secrets.d) NAO e'
+// afectado e continua activo.
+// Para religar o sqlite falta: m_db a long, errmsg a uchar[], sqlite3_errmsg a
+// long, e teste em ISOLAMENTO antes do forward.
+// Nenhum limite, regra de entrada ou de saida, lote, alvo, stop, spread, preco,
+// RR, confianca de IA ou parametro de risco foi alterado.
+// As SEIS fontes de identidade passam a 1.2.322 / 1.522.
+// v1.2.321 (12/12/2026) - P1.3817 + P1.3818: BUILD QUE TRAZ O QUE OS INPUTS
+// PEDIAM, E A PRIMEIRA IDENTIDADE FORMAL DESDE 10/12.
+// MEDIDO em 12/12/2026 no journal do expert (conta demo 1302510369, BTCUSD e
+// ETHUSD M15, build v1.2.320): as duas charts corriam com EnableDatabase=true e
+// EnableMCPServer=true e publicavam, no mesmo arranque, "[DATABASE] DESATIVADA |
+// build sem sqlite3 (macro XAI_USE_SQLITE_DLL nao definida)" e "[MCP] nao
+// arrancou | token com 0 caracteres, minimo 8". Nenhuma das duas era defeito de
+// configuracao: o binario nao trazia a base de dados por decisao de COMPILACAO
+// (P1.58) e o token do MCP so' podia vir de um input que esta vazio.
+// P1.3817 liga o sqlite: Enterprise/DatabaseManager.mqh define
+// XAI_USE_SQLITE_DLL, e a pre-condicao do P1.58 foi medida antes -
+// experts_dll_allowed=true neste terminal, logo o #import resolve no
+// carregamento. A pasta onde o .db nasce faltava e foi criada.
+// P1.3818 da' fonte ao token do MCP: MQL5\Files\XAU_AI_PRO\secrets.d\mcp_token.txt
+// (padrao SecretFile, pasta no .gitignore, segredo fora do repositorio), com o
+// input MCPServerToken a mandar quando tem 8+ caracteres. O journal publica a
+// ORIGEM do token, nunca o valor.
+// Nenhum limite, lote, alvo, stop, spread, preco, RR, confianca de IA, regra de
+// entrada ou de saida, ou parametro de risco foi alterado: liga-se uma base de
+// dados de registo e um servidor MCP de LEITURA, ambos ja' pedidos por input.
+// As SEIS fontes de identidade passam a 1.2.321 / 1.521.
+// P1.3813 (v1.2.320): O CHECKLIST REPROVAVA UM ITEM POR OPCAO E O RELATORIO
+// DE ARRANQUE NUNCA DIZIA 17/17.
+// MEDIDO no relatorio de arranque
+// Common\Files\XAU_AI_PRO\ProductionChecklist.txt (snapshot de init
+// 2026.12.10 21:34, build v1.2.319): 16/17 passed | 1 failed | 0 critical
+// failed, READY: YES, com a unica falha
+//   "[OPTIONAL] Scanner: FAIL - Scanner multi-symbol desabilitado".
+// CAUSA, por leitura de codigo em Monitoring\ProductionChecklist.mqh: o
+// CProductionChecklist::CheckScanner copiava EnableMultiSymbol directamente
+// para o bit de PASS, e o item 15 esta declarado NAO CRITICO (m_critical[15] =
+// false). No modo escolhido para o forward (single-symbol, 1 simbolo por
+// grafico) EnableMultiSymbol=false, logo o item reprovava em TODOS os
+// arranques. MESMO DEFEITO no item 16 (m_critical[16] = false): o
+// CheckPerformance copiava EnableBacktestAnalyzer || EnableBenchmark para o
+// bit de PASS e reprovaria com as duas opcoes desligadas.
+// REGRA JA RATIFICADA: o P1.46 (v1.2.64) fixou que desligar uma funcionalidade
+// por opcao e PASS com a marca "(opcional)", e os itens 12 (Notificacoes),
+// 13 (Auditoria) e 14 (Dashboard) ja o cumprem desde entao.
+// CORRECAO: os itens 15 e 16 devolvem PASS sempre - "Multi-symbol
+// habilitado" / "Metricas de performance ativas" quando a opcao esta ligada,
+// e "... desativado (opcional)" quando esta desligada. O item 9 (Logs) fica
+// de proposito como esta: sem log nao ha evidencia de auditoria, portanto logs
+// desligados continuam a ser FAIL (nao critico, nao bloqueia).
+// Nenhum limite, regra de entrada ou de saida, lote, alvo, stop, spread, preco
+// ou parametro de risco foi alterado: muda apenas a classificacao de dois
+// itens de diagnostico de arranque, e o portao de execucao continua a ser o
+// SpreadFilter por tick (nada consulta IsReady()).
+// As SEIS fontes de identidade passam a 1.2.320 / 1.520.
+
+// P1.3812 (v1.2.319): O ECO [DATA] SAVED PROMETIA 1 LINHA POR SIMBOLO POR DIA
+// E ENTREGAVA UMA POR RELOAD.
+// MEDIDO no journal de 09/12/2026 (MQL5\Logs\20261209.log, hora local): 92
+// linhas [DATA] SAVED no dia para 90 arranques do EA; por arranque a
+// distribuicao foi 1 linha em 14 arranques, 2 em 33, 3 em 3 e 4 em 1, ou seja
+// em 37 dos 90 arranques saiu mais do que uma linha. A MESMA vela foi
+// anunciada 13 vezes: TIME=2026.12.09 12:45:00 as 08:03:56.657 (BTCUSD),
+// 08:03:56.782 (ETHUSD) e 08:03:56.909 (SOLUSD) e outra vez as 08:04:21.179,
+// 08:04:35.676, 08:05:12.441, 08:05:12.567, 08:05:12.693, 08:08:03.369,
+// 08:08:04.810, 08:08:05.800, 08:13:29.721 e 08:13:30.216, com os builds
+// v1.2.287 e v1.2.288.
+// CAUSA MEDIDA com a sonda Scripts\XAI_GVProbe.mq5 (so leitura, compilada e
+// corrida no grafico BTCUSD M15):
+//   * 23:33:35.685 - XAI_LG_datasaved_BTCUSD = 2026.12.09 23:14:37 (idade
+//     1138 s) e XAI_LG_datasaved_ETHUSD = 23:14:36: dentro da mesma sessao o
+//     portao por GlobalVariable SEGURA a repeticao;
+//   * 23:34:31.803/.871 - o EA recarrega com o build v1.2.318;
+//   * 23:34:32 - as 43 chaves XAI_LG_* ficam TODAS re-carimbadas em 23:34:32
+//     (config, init_all, sess_*, version_1.2.318 ...): o reload limpa as
+//     variaveis globais do terminal;
+//   * 23:34:32.485 (ETHUSD) e 23:34:33.940 (BTCUSD) - a linha sai outra vez
+//     com TIME=2026.12.10 04:15:00, a MESMA vela, apesar da janela de 86400 s;
+//   * 23:36:13.692 - a sonda le datasaved_BTCUSD = 23:34:33 (idade 100 s).
+// Ou seja: o portao do P1.79 nao atravessa um reload, e cada reload do EA
+// volta a anunciar a mesma vela uma vez por simbolo. E o mesmo mecanismo que
+// o P1.3810 mediu no Kill Switch (duas charts publicaram com 210 ms de
+// diferenca).
+// SEGUNDO DEFEITO, este por leitura de codigo e nao medido no journal: o
+// carimbo dlLastEchoDay[symbolIndex] so avancava quando a linha saia, portanto
+// enquanto o portao dizia que nao, a condicao ficava verdadeira para sempre e o
+// portao era consultado em cada vela fechada durante o resto do dia (ate 96
+// consultas por simbolo por dia por grafico).
+// CORRECAO em AI/DataLogger.mqh, so de impressao e de IO de log: (1) o eco
+// passa a usar um marcador em FICHEIRO (Files\XAU_AI_PRO\logger_echo.visto,
+// chave SIMBOLO;AAAA.MM.DD, com poda das chaves de outros dias), o mesmo
+// mecanismo que o P1.3810 provou em producao, e deixa de depender de
+// GlobalVariable; (2) o carimbo local avanca SEMPRE, logo o marcador e lido no
+// maximo uma vez por simbolo por dia por grafico; (3) falha de ficheiro
+// devolve false e a linha SAI (fail-open): erro de log nunca esconde
+// informacao. O texto da mensagem publicada nao muda. Nenhum limite, regra de
+// entrada ou de saida, lote, alvo, stop, spread, preco ou parametro de risco
+// foi alterado.
+// NOTA MEDIDA: o .mqproj tinha ficado em 1.517 / v1.2.317 porque o processo que
+// compilou o build v1.2.318 as 23:33:45 nao actualiza esse ficheiro; este ciclo
+// poe-no em 1.519 / v1.2.319 e o numero 1.518 / v1.2.318 fica sem registo no
+// .mqproj, tal como aconteceu com o 1.515.
+
+// P1.3807 (v1.2.314): O [EVENT] DROP ANUNCIAVA UMA PERDA QUE NAO ACONTECEU.
+// MEDIDO 09/12/2026 22:52:13.239 (hora LOCAL, conta demo 1302510369, ETHUSD
+// M15, build v1.2.313, reload simultaneo dos dois graficos): o journal do
+// expert recebeu
+//   "[EVENT] DROP | lock perdido antes da escrita | SYSTEM_START | ETHUSD |
+//    total_dropped=1 | Lock | contention=0 | timeouts=0 | depth=1"
+// e o ficheiro Data\forward_test_events.csv tem, na linha seguinte ao BTCUSD,
+//   "2026.12.10 03:52:13,SYSTEM_START,ETHUSD,PERIOD_M15,0,INFO,EA,
+//    EA inicializado 1.2.313,mode=live chart=ETHUSD,ONLINE".
+// O evento NAO se perdeu: o EventEmit repete a escrita ate 3 vezes desde o
+// P1.3668 e a 2.a tentativa escreveu-o. O que se perdeu foi a POSSE do lock,
+// que e uma tentativa abandonada, nao um evento perdido; a linha e o contador
+// total_dropped (205 no dia, 201 deles TRADE_REJECTED) mediam tentativas.
+// Correcao em Monitoring/EventEmitter.mqh, so de impressao e de contagem:
+// (1) a tentativa que perde a posse passa a "[EVENT] REPETIR | posse do lock
+//     caiu antes de escrever | ... | tentativa=N/3 | nada escrito nesta
+//     tentativa" e conta em g_ev_retried, nao em g_ev_dropped;
+// (2) o "[EVENT] DROP | evento NAO escrito depois de 3 tentativas" sai UMA
+//     vez, no fim das tres, onde a perda e real;
+// (3) a linha de lock nao obtido passa a dizer "evento NAO escrito" e a
+//     imprimir sym em vez do parametro cru symbol, que fica "" quando o
+//     chamador o omite;
+// (4) EventSummary passa a publicar Written, Dropped e Retried.
+// Nenhum limite, regra de entrada ou de saida, lote, alvo, stop, spread,
+// preco ou parametro de risco foi alterado, e nenhum evento deixou de ser
+// tentado: muda o texto de duas linhas de journal e a atribuicao de dois
+// contadores de observabilidade.
+
+// P1.3810 (v1.2.317): O QUE O P1.3809 PROMETIA - UMA LINHA POR RELATORIO - NAO
+// ACONTECEU. A DEDUPLICACAO POR GLOBALVARIABLE NAO SERVIU.
+// MEDIDO 09/12/2026 23:10:13.407 (ETHUSD) e 23:10:13.617 (BTCUSD), build
+// v1.2.315: as duas charts publicaram a MESMA linha 'relatorio antigo', com a
+// mesma assinatura (escrito=2026.12.09 21:22, idade=1h47m); e outra vez as
+// 23:10:59.379/.567 no build v1.2.316. Ou seja: a posse do GlobalVariable
+// XAI_KS_AUTO_VISTO nao foi vista pela segunda chart, e o efeito prometido
+// (-78 linhas/dia) nao se verificou.
+// Correcao: a assinatura passa a um ficheiro-marcador
+// MQL5\Files\XAU_AI_PRO\KILL_SWITCH.auto.visto (XAI_KS_VISTO_FILE), lido e
+// escrito em cada arranque. O resto da linha do P1.3809 fica igual: escrito,
+// idade, vigente, estado_agora e efeito_na_altura.
+// NOTA MEDIDA: o build v1.2.315 das 23:10:13 foi compilado por OUTRO processo
+// (mtime 23:07:39 nos ficheiros de identidade) 46 s depois de este corte ja
+// estar no KillSwitch.mqh, portanto esse .ex5 levou o P1.3809 sem o
+// documentar. Este build 1.2.317 documenta-o.
+
+// P1.3811 (v1.2.318): A VELA VOLTAVA A FICAR LIVRE A CADA TICK QUANDO A
+// EXECUCAO FALHAVA.
+// MEDIDO 09/12/2026 no ficheiro Data\forward_test_events.csv: 20 069 linhas
+// TRADE_REJECTED com retcode POSITION_LIMIT nas ultimas 30 000 linhas (BTCUSD
+// 14 246 e ETHUSD 5 823), a ~40 por segundo entre 2026.12.09 01:51:59 e
+// 2026.12.10 03:59:59 (hora de SERVIDOR). Mecanismo: OpenClaimTake() reclama a
+// vela antes de ExecuteTrade() e o ramo de falha devolve a porta a LIVRE com
+// OpenClaimRelease(); o latch e o intervalo minimo so sao escritos no SUCESSO.
+// Enquanto ExecuteTrade devolvesse false (posicao ou limite, guarda manual,
+// custo, lote) o pipeline inteiro voltava a correr em cada tick.
+// Correcao em Core/MarketScanner.mqh: RetryGateBlocked/RetryGateMarkFailed
+// (GlobalVariable XAI_PRO_RETRY_<simbolo>_<vela>) e a mesma vela passa a ser
+// retentada no maximo 1 vez por MinSecondsBetweenTradesPerSymbol (60 s nesta
+// chart), em vez de a cada tick. Nenhum portao muda de veredicto nem de
+// limite: muda apenas a cadencia da retentativa.
+// P1.3809 (v1.2.316): O RELATORIO DO KILL SWITCH AFIRMAVA UM BLOQUEIO QUE JA
+// NAO EXISTIA - NO MESMO ARRANQUE QUE DIZIA LIVRE.
+// MEDIDO 09/12/2026 (hora LOCAL, conta demo 1302510369, BTCUSD e ETHUSD M15):
+// 84 arranques do EA produziram 186 linhas [KILL SWITCH]; 84 delas eram o
+// "relatorio da sessao anterior". Em 53 desses arranques o journal publicou,
+// no MESMO arranque, estas duas linhas:
+//   22:56:54.080 | [KILL SWITCH] estado no arranque | LIVRE (sem
+//                  XAU_AI_PRO\KILL_SWITCH.flag)
+//   22:56:54.512 | [KILL SWITCH] relatorio da sessao anterior | XAU_AI_PRO |
+//                  KILL SWITCH ARMADO AUTOMATICAMENTE motivo=DRAWDOWN ALTO
+//                  29.93% >= 24.00% hora_local=2026.12.09 21:22:36
+//                  efeito=entradas BLOQUEADAS ate reiniciar o EA nota=...
+// O ficheiro MQL5\Files\XAU_AI_PRO\KILL_SWITCH.auto.txt (272 bytes) e um
+// RELATORIO, nao o interruptor, e o estado real nesse instante era LIVRE.
+// Pior: 39 das 84 linhas re-anunciavam um relatorio de 07/12/2026 23:08,
+// dois dias depois de ter perdido efeito.
+// Causa: PublicarRelatorioAnterior() despejava o ficheiro VERBATIM em cada
+// OnInit, sem idade e sem vigencia.
+// Correcao (Core\KillSwitch.mqh): a linha passa a chamar-se "relatorio
+// antigo" e publica so o que consegue provar - escrito=<data de escrita do
+// ficheiro>, idade=<...>, vigente=SIM/NAO lido de Ativo() nesse instante,
+// estado_agora=<Estado()>, e o texto do ficheiro com "efeito=" renomeado
+// para "efeito_na_altura=" e a nota removida; sai UMA vez por relatorio
+// distinto (assinatura em GlobalVariable XAI_KS_AUTO_VISTO = data de escrita
+// x tamanho), em vez de duas por arranque. Efeito medido esperado: -78
+// linhas/dia de ruido e zero linhas a afirmar bloqueio com interruptor livre.
+// NOTA DE BUILD: este .ex5 leva tambem o P1.3808 (v1.2.315), escrito por
+// outro processo que edita este mesmo EA e ja registado no changelog. A
+// numeracao P1.3809/v1.2.316 existe porque o P1.3808 ja estava tomado quando
+// este corte foi aplicado.
+// P1.3808 (v1.2.315): O EA ESCREVIA UMA REJEICAO POR TICK NO CSV.
+// MEDIDO 09/12/2026 23:00 no ficheiro Data\forward_test_events.csv: 45,7 MB,
+// 161 725 linhas e 103 250 TRADE_REJECTED, dos quais POSITION_LIMIT=20 516 a
+// entrar a ~40 linhas/segundo (ultima 2026.12.10 03:59:59). O Print dos ramos
+// !CanOpenPosition e !CanTrade ja estava limitado a 1 por 300 s pelo
+// DiagGateAllow, mas o EventTradeRejected ficava FORA do portao e escrevia em
+// cada tick; cada escrita toma o LOCK GLOBAL de eventos, portanto o flood
+// agravava a contencao entre as duas charts (causa-raiz dos [EVENT] REPETIR do
+// P1.3807). Correcao em Core/ExecutionEngine.mqh: o veto e o return false
+// continuam em cada tick e so a escrita passa para dentro do portao, com o
+// numero de tentativas recusadas publicado na linha.
+// Nenhum limite, lote, alvo, stop, spread, preco, RR, confianca de IA ou regra
+// de entrada e alterado: muda a cadencia de duas linhas de diagnostico.
+
+// P1.3804 (v1.2.311): TRES ROTULOS QUE AFIRMAVAM MAIS DO QUE MEDIAM.
+// MEDIDO no build v1.2.310, MQL5/Logs/20261209.log, janela 21:58:48 a
+// 22:31:00 (32,2 min, 310 linhas, BTCUSD e ETHUSD M15):
+// (1) o [SCANNER] RESUMO imprimia 'visitas=1463' e, no FIM DA MESMA LINHA,
+//     '... (contagens de LEITURA na janela; NAO sao visitas)'. Esse aviso
+//     foi escrito para os contadores de ADX e de sinal (6169 leituras contra
+//     1463 visitas, logo nao podem ser visitas), mas lido no fim da linha
+//     desmentia tambem o 'visitas='. O campo conta visitas a simbolo de
+//     facto: ProcessSymbol (Core/MarketScanner.mqh) incrementa uma vez por
+//     simbolo visitado. Passa a 'visitas_simbolo=' e o aviso passa a
+//     nomear so os dois contadores que medem leituras.
+// (2) o mesmo resumo imprimia 'bloqueios=1463' quando o [FUNIL] da linha
+//     seguinte media 'bloqueios_AllowTrade=889'. A diferenca sao os 574
+//     NoSignal, que sao ciclos sem sinal e nao bloqueios nenhuns; somados,
+//     os 1463 liam-se como 1463 vetos. Passa a 'sem_trade=1463', com a
+//     quebra por motivo na mesma linha logo depois.
+// (3) o [RESUMO] imprimia 'dia fechado: +0.00 de 113.70 USD (0% da meta da
+//     conta)' ao lado de 'entradas_hoje(conta)=5' e 40 minutos depois de o
+//     dono fechar 5 posicoes manuais com -1770,83 USD de realizado. O
+//     numero e de LucroRealizadoHojeUSD(), que filtra DEAL_MAGIC, e a meta
+//     e da CONTA: o zero e o dia do EA, nao o dia da conta. Passa a
+//     'dia fechado do EA'.
+// Correcacao em Core/MarketScanner.mqh e Monitoring/OperatorBrief.mqh.
+// Nenhum limite, regra de entrada ou de saida, lote, alvo, stop, spread,
+// preco ou parametro de risco foi alterado: muda o NOME de tres campos e o
+// ambito de um aviso. Nenhum contador foi zerado nem desligado.
+
+// P1.3803 (v1.2.310): O P1.3802 USAVA COMO CHAVE DE ESTADO O CAMINHO
+// MEDIDO, E O CAMINHO MEDIDO MUDA A CADA TICK. MEDIDO no build v1.2.309,
+// MQL5/Logs/20261209.log, janela 21:55:11.827 a 21:56:21.094 (69 s,
+// BTCUSD e ETHUSD M15, conta demo 1302510369): 154 linhas
+// '[VALIDATION] APPROVED |', 2,2 por segundo, contra as 41 por dia do
+// build v1.2.308 que o P1.3802 queria reduzir. A causa foi de desenho, e
+// deste turno: 'estadoApr = "S" + signal + "|" + caminho' levava ao
+// portao os valores 'dist=' e 'atr%=' que se alteram a cada tick, pelo
+// que o portao nunca reconhecia o mesmo estado. CORRECAO, em
+// Core/ValidationEngine.mqh, um sitio: (1) ao lado de 'caminho' (texto
+// medido, impresso na integra) passa a existir 'caminhoEstado', so com o
+// qualitativo que nao muda tick a tick - 'trend_contra', 'adx_ok' ou
+// 'adx_skip', 'regime=<nome>', 'ai' e 'news'; (2) a chave de estado passa
+// a ser 'S<signal>|' + caminhoEstado, portanto a linha APPROVED só sai
+// quando o desfecho qualitativo muda ou no heartbeat de 30 min, com
+// 'repeticoes=N' contado de facto. O que muda e' o criterio de cadencia
+// da linha; o texto publicado fica mais rico do que era. Nenhum limite,
+// regra de entrada ou de saida, lote, alvo, stop, spread, preco ou
+// parametro de risco foi alterado: muda a cadencia e o conteudo de
+// linhas de journal.
+
+// P1.3802 (v1.2.309): O CAMINHO APROVADO DO [VALIDATION] GASTAVA SEIS
+// LINHAS POR AVALIACAO E VOLTAVA A ANUNCIA-LAS DE 5 EM 5 MINUTOS. MEDIDO em
+// MQL5/Logs/20261209.log (build v1.2.308, conta demo 1302510369, BTCUSD e
+// ETHUSD M15): 727 linhas [VALIDATION] no dia, e as mais repetidas eram
+// 'REGIME OK | BTCUSD | TREND_DOWN' 54, 'AI OK | BTCUSD' 54, 'NEWS OK |
+// BTCUSD' 54, 'APPROVED | BTCUSD | Signal=1' 41 e 'TREND CONTRA OK | BTCUSD'
+// 39, alem de 47 'Iniciando checklist'. Cada avaliacao aprovada escrevia ate
+// seis linhas para um unico desfecho, e o portao em vigor
+// (ValidationLogAllowedLocal, janela de 300 s) so limitava a REPETICAO do
+// mesmo texto: passados os 5 minutos a mesma frase voltava como se fosse um
+// facto novo. CORRECAO, em Core/ValidationEngine.mqh e
+// Monitoring/ValidationChecklist.mqh, sem tocar em nenhuma validacao:
+// (1) o caminho aprovado passa a ser ACUMULADO numa so string 'caminho=' com
+// os valores que foram medidos (ADX lido e minimo, regime, ATR% e banda, ai,
+// news, e a contramao autorizada com o motivo dela) e sai numa UNICA linha
+// APPROVED; (2) essa linha deixa de re-anunciar estado - sai quando o
+// desfecho (Signal + caminho medido) MUDA e, quando nada muda, volta no
+// maximo 1x/30 min como heartbeat com 'repeticoes=N', o numero de avaliacoes
+// iguais caladas desde a ultima linha, contado de facto; (3) 'avaliacao=#N'
+// e o numero REAL de chamadas a ValidateTrade nesta instancia, para a linha
+// nao se ler como 'mais uma vez o mesmo facto'; (4) o veto 'BLOCK | ADX'
+// passa a publicar o ADX lido e o minimo que o barrou; (5) o checklist de
+// init passa de tres linhas para uma, com READY, WARNING e BLOCKED medidos e
+// a nota de que e diagnostico de init e nao portao. Os vetos (BLOCK | ...)
+// ficam exactamente como estavam, com o mesmo portao de 300 s: um veto e
+// sempre noticia. Nenhum limite, regra de entrada ou de saida, lote, alvo,
+// stop, spread, preco ou parametro de risco foi alterado: muda a cadencia e
+// o conteudo de linhas de journal.
+
+// P1.3801 (v1.2.308): os dois graficos do EA escreviam o snapshot de backup
+// na MESMA pasta do dia. MEDIDO em MQL5/Logs/20261209.log, build v1.2.307,
+// ciclo das 20:13:02: as duas instancias criaram a pasta
+// 'backup_20261209_201302' no mesmo segundo e escreveram os mesmos nomes de
+// destino (Predictions_55_<ts>.bak, Config_1_<ts>.bak), pelo que cada uma
+// contou os ficheiros da outra como falha: BTCUSD 'copiados=50 falhas=35'
+// (copia_falhada=32 destino_ruim=3) e ETHUSD 'copiados=37 falhas=48'
+// (copia_falhada=48), com 'Destino vazio (0 bytes)' e 'Falha na copia ...
+// Erro=5020' na mesma pasta. Correcao em Enterprise/BackupManager.mqh:
+// (1) a pasta do snapshot passa a ser backup_<AAAAMMDD_HHMMSS>_<SIMBOLO>
+// (InstanceTag, maiusculas alfanumericas do simbolo), portanto cada grafico
+// escreve na sua propria pasta; (2) CleanupOldBackups passa a contar a
+// retencao BackupMaxKeep POR INSTANCIA e continua a limpar as pastas da
+// geracao anterior (backup_ + 15 digitos) para o disco nao crescer sem fim,
+// sem tocar nas pastas marcadas de outras instancias; (3) GetLatestBackupPath
+// prefere a pasta da propria instancia e so cai para a mais recente global
+// quando ainda nao existe nenhuma sua. Nenhum limite, regra de entrada ou de
+// saida, lote, alvo, stop, spread, preco ou parametro de risco foi alterado:
+// muda o NOME da pasta onde o backup e escrito e a conta da retencao.
+// P1.3800 (v1.2.307): O [TRADE BLOCK] RE-ANUNCIAVA O MESMO BLOQUEIO DE MINUTO
+// EM MINUTO. MEDIDO 09/12/2026 na janela 20:04:27-20:06:48 (141 s, 406 linhas
+// do journal): '[TRADE BLOCK] CIRCUIT BREAKER | State=SAFE_MODE | Reason=High
+// drawdown detected' saiu 8 vezes, 2 por minuto por grafico, sempre com o texto
+// identico e sem contador do que ficou calado - AllowBlockPrint() e' 1x/60 s
+// por instancia e nao olha ao motivo. O anuncio passa a ser por ESTADO
+// (State+Reason): a primeira leitura de cada estado sai na hora, as repeticoes
+// do mesmo estado ficam abafadas e so voltam 1x/hora com o numero de leituras
+// caladas. 2/min por grafico passam a no maximo 1/hora por grafico. O mesmo
+// turno corrige o [BACKUP] em Enterprise/BackupManager.mqh. Nenhum limite,
+// regra de entrada ou de saida, lote, alvo, stop, spread, preco ou parametro de
+// risco foi alterado: muda a cadencia e o conteudo de linhas de journal.
+
+// P1.3794 (v1.2.301): O CIRCUITO ANUNCIAVA O MESMO ESTADO DE 30 EM 30 S E O
+// 'Trigger #N' CONTava PASSAGENS, NAO ACCIONAMENTOS. MEDIDO 09/12/2026: o par
+// [CIRCUIT] HIGH DRAWDOWN + SAFE MODE saiu de 30 em 30 s por grafico entre
+// 13:03 e 16:21 e o contador chegou a #376 com o estado sempre em SAFE MODE.
+// (1) CheckHighDrawdown() -> uma linha por ENTRADA e uma por SAIDA, com o
+//     numero de leituras caladas; (2) ForceSafeMode() -> nao re-conta nem
+//     re-anuncia o mesmo motivo. O veredicto (true/false, return do Run) fica
+//     igual: so muda o que se escreve no journal. Ver Enterprise/CircuitBreaker.mqh.
+//
+// P1.3791 (v1.2.298): O PISO DO TIMEOUT DE TICK DIZIA '2x HealthWatchdogInterval'
+// E ERA 1x. MEDIDO no reload do v1.2.296, 09/12/2026 as 10:56 (hora LOCAL, conta
+// demo 1302510369, BTCUSD e ETHUSD M15): os inputs EM VIGOR trazem
+// HealthWatchdogInterval=120 nos dois graficos e o piso estava LITERAL em 120 s,
+// logo a frase '2x' do P1.3789 descrevia 1x a cadencia configurada.
+// CORRECAO (Monitoring\HealthMonitor.mqh, um sitio): o piso deixa de ser o
+// literal 120 e passa a ser o MAIOR entre 120 s e 2x HealthWatchdogInterval lido
+// do input em vigor, ANTES de HealthGetTickTimeoutLimitSec() aplicar a adaptacao
+// por cadencia (3x a media observada). Com 60 -> 120 s; com 120 -> 240 s; com
+// 300 -> 600 s. Nenhum limiar de risco, lote, SL, TP, spread, RR, confianca de IA
+// ou regra de entrada foi alterado, e nenhuma guarda foi desligada.
+//
+// P1.3789 (v1.2.296): TRES RUIDOS MEDIDOS NO JOURNAL DE 09/12/2026.
+// (1) HEALTH: piso do timeout de tick 15 s -> 120 s; a adaptacao por cadencia
+//     mantem-se, um feed morto continua a reprovar. Nove blocos ERROR em 65 min
+//     com todos os heartbeats e contadores a 0. O '2x HealthWatchdogInterval'
+//     estava ERRADO e foi corrigido no P1.3791 (o watchdog em vigor e 120 s).
+// (2) HEALTH: 'Segundos sem tick' passa a ser o valor capturado na checagem,
+//     com a idade da medicao, e deixa de contradizer o 'Motivo:'.
+// (3) KILL SWITCH: uma linha por armamento (o armamento marca o relogio do
+//     aviso) e repeticao 1x/hora em vez de 300 s.
+// (4) MARKET INTELLIGENCE: 14 linhas cruas -> uma linha [INTEL], sem o ' | '
+//     pendurado quando nao ha motivo de bloqueio.
+// Ver Monitoring\HealthMonitor.mqh, Core\KillSwitch.mqh e
+// Filters\MarketIntelligence.mqh. Nenhum limite de risco, lote, SL, TP,
+// spread, RR ou regra de entrada foi alterado.
+//
+// P1.3788 (v1.2.294): o resumo de saude acusava ERROR sem nomear a causa.
+// Ver Monitoring\HealthMonitor.mqh: linha Motivo + limite de tick adaptativo.
+// v1.2.293 (09/12/2026) - P1.3787: O JOURNAL DECLARAVA SAUDE ANTES DE MEDIR.
+//
+// MEDIDO no journal de 09/12/2026 as 08:51:16 (hora LOCAL do terminal, conta
+// demo 1302510369, build v1.2.292), 30 s depois do reload:
+//
+//   [HEALTH] HEALTHY | uptime=30s | checks=0 | sem tick=0s | resumo completo 1x/hora
+//
+// A palavra HEALTHY vinha de HealthGetStateString(), que devolve o estado
+// GUARDADO, e naquele instante o numero de checagens era ZERO: nenhuma
+// verificacao tinha corrido e a linha ja afirmava que estava tudo saudavel.
+// O checks=0 ao lado nao desmente a palavra - quem le a primeira metade da
+// frase fica com um veredicto que nao foi medido.
+//
+// CORRECAO: quando g_healthCheckCount <= 0 a linha imprime
+// 'SEM CHECAGEM AINDA' em vez do estado, e continua a mostrar uptime, checks
+// e segundos sem tick. A partir da 1a checagem a linha volta a nomear o
+// estado, como antes. Nenhuma checagem foi desligada, nenhum limiar de saude
+// mudou e o bloco completo ([HEALTH] + HEALTH MONITOR) fica igual.
+//
+// SO TEXTO DE JOURNAL: nenhum limite, lote, SL, TP, spread, RR, confianca de IA
+// ou regra de entrada foi alterado, e nenhuma guarda foi desligada.
+//==================================================
+
+// v1.2.292 (09/12/2026) - P1.3786: DUAS LINHAS DO JOURNAL QUE NOMEAVAM MAL O QUE
+// MEDIAM, e o que MEDIAM era o proprio texto.
+//
+// (1) [SCHEDULER] "Tasks: 0 | " saia com um separador sem nada depois e com a
+//     palavra "Tasks" a nao dizer de quem eram as tarefas. MEDIDO no journal de
+//     09/12/2026 (builds v1.2.290 e v1.2.291, 08:31 e 08:36, conta demo
+//     1302510369): a linha saiu nos DOIS graficos, sempre com zero tarefas e
+//     sempre com o separador orfao. Passa a
+//     "tarefas_registadas(nesta_instancia)=N | lista=..." e o separador so
+//     aparece quando ha tarefas para listar. Enterprise/Scheduler.mqh.
+// (2) [DATABASE] "DB: <caminho> | Connected: No" repetia o caminho que a linha
+//     [DATABASE] DESATIVADA ja publica e o "No" lia-se como FALHA DE LIGACAO
+//     quando a causa e o BUILD: sem a macro XAI_USE_SQLITE_DLL a base nunca e
+//     aberta e nenhuma ligacao e tentada. Passa a "handle=aberto|fechado |
+//     caminho_que_seria_usado=... | NAO ligada: base DESATIVADA POR BUILD ... -
+//     nenhuma ligacao foi tentada"; no build com DLL distingue handle aberto de
+//     fechado. Enterprise/DatabaseManager.mqh.
+//
+// SO TEXTO DE JOURNAL: nenhum limite, lote, SL, TP, spread, RR, confianca de IA ou
+// regra de entrada foi alterado, e nenhuma guarda foi desligada.
+
+// v1.2.291 (09/12/2026) - P1.3785: TRES LINHAS DO JOURNAL QUE AFIRMAVAM MAIS DO
+// QUE MEDIAM, e uma quarta que afirmava gravacoes que nao verifica.
+//
+// (1) [NOTIFY] 'Push=ON' era m_push_enabled (input do EA, nasce true) e nao o estado
+//     do canal no terminal; SendPush() sai antes de SendNotification quando
+//     TERMINAL_NOTIFICATIONS_ENABLED=0. Passa a Push_ea=, push_terminal= e
+//     push_efetivo=, e o Telegram= passa a Telegram_cfg= (mede config, nao entrega).
+//     Enterprise/NotificationCenter.mqh.
+// (2) [LEARN] resumo saia CORTADO a meio da palavra no 511.o caracter e nada o
+//     dizia; passa por JournalFit() (500 + ' ... [CORTADO]'). AI/LearningHistory.mqh.
+// (3) [COPILOT] 'ligado=SIM' era o input EnableCopilotHub e o poll sai sem token de
+//     8+ caracteres; passa a 'input EnableCopilotHub=' com veredicto 'efetivo='.
+//     XAU_AI_PRO.mq5.
+// (4) [STOP] 'estado, resumo e relatorios gravados' sem verificar nada; passa a
+//     'gravacao ... NAO verificada por esta linha'. XAU_AI_PRO.mq5.
+//
+// SO TEXTO DE JOURNAL: nenhum limite, lote, SL, TP, spread, RR, confianca de IA ou
+// regra de entrada foi alterado, e nenhuma guarda foi desligada.
+// v1.2.290 (09/12/2026) - P1.3784: DUAS LINHAS QUE AFIRMAVAM O QUE NAO TINHAM
+// MEDIDO NO MOMENTO EM QUE FALAVAM.
+//   (1) "[DATABASE] DESATIVADA | build sem sqlite3 (macro XAI_USE_SQLITE_DLL
+//       nao definida) | nao e erro: EnableDatabase=false | ..." - a frase
+//       AFIRMAVA um input que nunca leu. MEDIDO no journal de 09/12/2026,
+//       conta demo 1302510369 (XMGlobal-MT5 6), build v1.2.289, 08:17:46: a
+//       mesma frase saiu nos DOIS graficos (BTCUSD e ETHUSD) e os DOIS tinham
+//       EnableDatabase=true nos inputs (list_open_charts). Ou seja: o operador
+//       PEDIU a base de dados, o EA nao gravou nada, e a linha dizia-lhe que
+//       ele nao a tinha pedido. Passa a LER o input e a distinguir
+//       "true -> PEDIDA mas NAO suportada neste build: nada e gravado na base"
+//       de "false -> base de dados nao pedida". Enterprise/DatabaseManager.mqh.
+//   (2) "[DIAG] TODOS OS TESTES PASSARAM" - sem contagem, a frase tambem seria
+//       verdadeira com ZERO checagens registadas, isto e nao informava nada.
+//       Passa a "TODOS OS TESTES PASSARAM | checagens=N | falhas=0" (N lido de
+//       ArraySize(g_diagnostics)). Monitoring/Diagnostics.mqh.
+// SO TEXTO DE JOURNAL: nenhum limite, lote, SL, TP, spread, RR, confianca de IA
+// ou regra de entrada foi alterado, e nenhuma guarda foi desligada.
+// As SEIS fontes de identidade passam a 1.2.290 / 1.490.
+// v1.2.289 (09/12/2026) - P1.3782: A MESMA LINHA DIZIA UM RISCO POR OPERACAO
+// 13 VEZES MAIOR DO QUE O REAL. MEDIDO no journal de 09/12/2026, conta demo
+// 1302510369 (XMGlobal-MT5 6), build v1.2.288, no arranque das duas instancias:
+//   "[RISCO EM VIGOR] regra=PERCENTUAL 0.50% do saldo | risco por trade=54.70
+//    USD (0.500% do saldo) | saldo=10939.45 | equity=... | teto absoluto=4.00
+//    USD (RiskCapPerTradeUsd)"
+// O 54.70 e RiscoPorTradeUsd(), a REGRA PERCENTUAL, mas o lote NAO e
+// dimensionado por ele: Core/ExecutionEngine.mqh corta o lote por
+// RiskCapPerTradeUsd() (LOT CAP REAL), 4.00 USD no BTCUSD e 5.50 no ETHUSD.
+// O risco real e o MENOR dos dois e o journal publicava o MAIOR. Passa a
+// "risco NOMINAL da regra=... | risco REAL por operacao <= ... (o menor dos
+// dois)", alimentado por MathMin(risco, RiskCapPerTradeUsd()).
+// SO TEXTO DE JOURNAL: nenhum limite, lote, SL, TP, spread, RR, confianca de
+// IA ou regra de entrada foi alterado.
+// As SEIS fontes de identidade passam a 1.2.289 / 1.489.
+// v1.2.288 (09/12/2026) - P1.3781: A LINHA [RISCO EM VIGOR] PUBLICAVA DOIS
+// TETOS SEM UNIDADE. MEDIDO no journal de 09/12/2026, conta demo 1302510369
+// (XMGlobal-MT5 6), build v1.2.287, no arranque das instancias:
+//   "[RISCO EM VIGOR] regra=PERCENTUAL 0.50% do saldo | risco por trade=54.70
+//    USD (0.500% do saldo) | saldo=10939.45 | equity=... | teto por
+//    operacao=10.00% do saldo | teto absoluto=4.00"
+// O 4.00 e o valor de RiskCapPerTradeUsd(), isto e DOLARES, impresso sem moeda
+// ao lado de uma percentagem: le-se como 4% do saldo ou como 4 pontos, e
+// nenhuma dessas duas leituras e o que o EA usa. Passa a publicar
+// "... teto por operacao=%.2f%% do saldo (MaxRiskPerTradePercentCap) |
+//  teto absoluto=%.2f USD (RiskCapPerTradeUsd)", nomeando o input de origem de
+// cada numero.
+// SO TEXTO DE JOURNAL: nenhum limite, lote, SL, TP, spread, RR, confianca de
+// IA ou regra de entrada foi alterado.
+// As SEIS fontes de identidade passam a 1.2.288 / 1.488.
+// NA MESMA VERSAO (v1.2.289, que carrega estas quatro correccoes) - P1.3783:
+// QUATRO OUTRAS LINHAS DO JOURNAL QUE AFIRMAVAM MAIS DO QUE MEDIAM.
+// MEDIDO no journal de 09/12/2026, conta demo 1302510369 (XMGlobal-MT5 6),
+// BTCUSD/ETHUSD/SOLUSD M15, build v1.2.287:
+//   (1) "[SCANNER] RESUMO | visitas=6294 | ... | ADX(sem/ok)=0/41852 |
+//       SIG(sem/neutro)=0/6294" (BTCUSD 07:51:27) e "visitas=22 ...
+//       ADX(sem/ok)=0/6" (SOLUSD 08:04:57). Ha mais leituras de ADX do que
+//       visitas, portanto os numeros sao contagens de LEITURA da janela e o
+//       rotulo ao lado de "visitas=" fazia-os passar por visitas. Passam a
+//       "ADX_leituras(sem/ok)=" e "SIG_leituras(sem/neutro)=" com o sufixo
+//       "(contagens de LEITURA na janela; NAO sao visitas)".
+//       Core/MarketScanner.mqh.
+//   (2) "[EVENT] LOCK ORFAO ROUBADO | criterio=idade ..." repetido a cada ~30 s
+//       por instancia, sempre seguido de "[EVENT] DROP | lock perdido antes da
+//       escrita". O medido e um CAS (GlobalVariableSetOnCondition) aceite sobre
+//       um token parado >= EV_LOCK_TTL_SEC: prova que o dono NAO RENOVOU, nao
+//       prova de roubo nem de intencao. Passa a
+//       "LOCK ORFAO RECLAMADO | ... CAS aceite sobre token parado >= 5 s (o
+//       dono nao renovou ...)", com throttle de 10 min (a primeira sai sempre)
+//       e "reclamacoes_desde_arranque=". Monitoring/EventLock.mqh.
+//   (3) "[LEARN] historico verificado | ... | deste_EA=0 | manuais=23 |
+//       outros_EA=29" no BTCUSD (magic 2026003) e "... deste_EA=29 |
+//       outros_EA=0" no ETHUSD (magic 2026001) no mesmo minuto: a atribuicao e
+//       feita por magic==MagicNumber, ou seja pelo magic DESTA instancia, e o
+//       rotulo nao o dizia. Passa a "deste_EA(magic desta instancia)=".
+//       AI/LearningHistory.mqh.
+//   (4) "[RESUMO] ... | trades=3 | acerto=sem fechados (0W/0L hist) | ...":
+//       "trades" lia-se como operacoes fechadas, mas TradesToday e
+//       incrementado em DEAL_ENTRY_IN (conta ENTRADAS) e vive no estado de
+//       sessao, que e por CONTA e por DIA. MEDIDO 09/12/2026 08:22:37: o
+//       BTCUSD publicou "trades=5" ao lado de "acerto=sem fechados". Passa
+//       a "entradas_hoje(conta)=%d". NA MESMA LINHA, os inputs
+//       LadderArmUsd/LadderLockUsd/LadderLockTriggerUsd/LadderTpUsd ("| inputs:
+//       arma 0.30 / trava 0.10 em 0.20 / piso 0.60 USD") deixam de ser
+//       publicados quando GrowthStopGoverned() e verdadeiro, porque nessa faixa
+//       NAO governam a escada - quem manda sao GrowthTierArmUsd() e
+//       GrowthTierLockUsd() -, e era tambem esse bloco que empurrava a linha do
+//       SOLUSD para o corte silencioso dos 511 caracteres.
+//       Monitoring/OperatorBrief.mqh.
+// SO TEXTO DE JOURNAL: nenhum limite, lote, SL, TP, spread, RR, confianca de IA
+// ou regra de entrada foi alterado, e nenhuma guarda foi desligada.
+// As SEIS fontes de identidade passam a 1.2.289 / 1.489 - o P1.3782 (risco
+// NOMINAL vs risco REAL do [RISCO EM VIGOR]) e o P1.3783 seguem na mesma versao.
+// v1.2.287 (09/12/2026) - P1.3780: A LINHA DO [ADV AI] PASSOU A IMPRIMIR LIXO.
+// MEDIDO no journal do BTCUSD em 09/12/2026, conta demo 1302510369
+// (XMGlobal-MT5 6), build v1.2.286, as 07:02:30, 07:17:13, 07:18:13 e 07:21:18:
+//   "[ADV AI] Score 66.89 | minimo consultivo(NAO veta) 0.00 | Symbol (missed
+//    string parameter)"
+// Regressao do P1.3773: o PrintFormat ficou com QUATRO slots
+// ("Score %.2f | %s %.2f | Symbol %s") e recebia TRES argumentos (score,
+// rotulo, symbol). O "0.00" era o slot do piso alimentado pelo valor errado e
+// o %s final ficou sem argumento. Passa a "Score %.2f | %s | Symbol %s", com o
+// valor do piso DENTRO do rotulo: "piso(VETO)=<MinAIConfidence>" quando
+// AIGateRequired() veta; "piso da AUTORIDADE(nao veta aqui)=<PisoAutoridadeIA()>"
+// quando nao veta (o 35.00 do ai_floor.txt, que veta o caminho da autoridade).
+// SO TEXTO DE JOURNAL: nenhum limiar, comparacao, lote, SL, TP, spread ou regra
+// de entrada mudou.
+// NA MESMA VERSAO, O CORTE DO JOURNAL DEIXA DE SER SILENCIOSO. MEDIDO nas
+// mesmas horas: as linhas [STATUS] e [HEALTH] terminam EXACTAMENTE no 511.o
+// caracter, a meio da palavra ("... Last Quality: 0.0 (0.00 pips sli",
+// "... | AuditLog | DecisionLo"), em tres variantes diferentes com o mesmo
+// comprimento, e nenhuma delas dizia que estava cortada. O limite nao e 512 e
+// nao e so do [RESUMO]. CORRECAO em JournalFit(): corta em JOURNAL_LINE_MAX=500
+// e ACRESCENTA " ... [CORTADO]", aplicado as duas impressoes que passam por
+// JournalOneLine ([STATUS] e [HEALTH]), para a linha dizer que o fim foi
+// cortado em vez de o esconder.
+// As SEIS fontes de identidade passam a 1.2.287 / 1.487.
+//
+// v1.2.286 (09/12/2026) - P1.3779: O RETRATO DA ESCADA DIZIA UM STOP GARANTIDO
+// QUE NAO EXISTIA, E DIZIA-O COM OS DEGRAUS ERRADOS.
+// MEDIDO em 08/12/2026 na conta demo 1302510369 (XMGlobal-MT5 6), SOLUSD M15,
+// magic 2026001, build v1.2.285, as 23:20:59 e 23:30:28:
+//   "[RESUMO] #2009411899 ETHUSD SELL 0.18 | flutuante +0.30 USD | TRAVADO:
+//    0.10 USD garantidos | stop=sem stop | alvo=10.81 USD (TP)"
+// TRES FALSIDADES NUMA SO LINHA:
+//   (a) "TRAVADO: ... garantidos" impresso ao lado de "stop=sem stop". Nao
+//       havia stop nenhum na posicao, portanto nada estava garantido.
+//   (b) os 0.10 USD eram os inputs LadderLockUsd/LadderLockTriggerUsd, mas a
+//       banca e GRANDE e nesse degrau os numeros sao GrowthTierArmUsd()=5.00
+//       (arma) e GrowthTierLockUsd()=0.50 (garante) - os inputs legados nao
+//       governam nada quando GrowthStopGoverned() e verdadeiro.
+//   (c) o gatilho publicado nao era o gatilho real: com GrowthLockProfitActive()
+//       o CheckMoneyLadder arma em MIN(degrau, GrowthLockProfitTriggerUsd)=2.00,
+//       e a linha master do MESMO ciclo ja dizia "arma em 2.00" - duas linhas
+//       do mesmo segundo a anunciar gatilhos diferentes para a mesma escada.
+// CORRECAO em Monitoring/OperatorBrief.mqh, so texto e so leitura de estado: os
+// degraus passam a ser os MESMOS que CheckMoneyLadder usa (trigEfetivo e
+// lockEfetivo espelham GrowthStopGoverned()/GrowthTierArmUsd()/GrowthTierLockUsd(),
+// depois o MIN com GrowthLockProfitTriggerUsd quando a trava de lucro esta
+// activa, e GrowthLockProfitGuaranteeUsd como garantia), e o veredicto passa a
+// depender de POSITION_SL: "stop garantido: X USD acima da entrada" quando ha
+// stop na posicao, "trava pedida aos X USD mas o stop NAO esta na posicao"
+// quando o gatilho foi atingido sem stop, e "escada por armar: aguarda X USD
+// (garante Y USD)" antes disso.
+// NA MESMA VERSAO, DUAS OUTRAS AFIRMACOES DA MESMA FAMILIA:
+//   (d) "master=SIM (guarda OFF)" foi impresso por TODAS as instancias no mesmo
+//       minuto (23:20:58, 23:20:59, 23:21), porque com
+//       EnablePipelineMasterGuard=false o PipelineIsMaster() devolve true a todas
+//       e o PipelineMasterChart() devolve 0: nao ha eleicao nenhuma. Passa a
+//       "master=N/A (guarda OFF: nenhuma eleicao)".
+//   (e) "dia fechado: +0.52 de 100.00 USD (1% da meta diaria)" apareceu no
+//       ETH/SOL (magic 2026001) e "+0.00" no BTC (magic 2026003) no mesmo
+//       minuto: LucroRealizadoHojeUSD() filtra DEAL_MAGIC e
+//       DailyTargetEffectiveUsd() le o saldo da CONTA - dois escopos na mesma
+//       frase. Passa a "(X% da meta da conta) [magic N]" e, quando o
+//       simbolo do grafico difere do simbolo da posicao, acrescenta
+//       " | config desta instancia=<simbolo>", porque o mesmo magic e gerido
+//       por TODAS as instancias que o usam, cada uma com a SUA configuracao.
+// SO TEXTO DE JOURNAL: nenhum input de risco por operacao, lote, SL, TP,
+// spread, RR, confianca de IA ou regra de entrada foi alterado, e nenhuma
+// guarda foi desligada.
+// As SEIS fontes de identidade passam a 1.2.286 / 1.486.
+// FECHO MEDIDO NA MESMA NOITE: O JOURNAL DO EXPERT CORTA A MENSAGEM EM 512
+// CARACTERES. MEDIDO em 08/12/2026 23:48, no primeiro [RESUMO] do build
+// v1.2.286: a linha master saiu cortada a meio, em "... / piso 0.6", porque
+// o texto novo (master=N/A com a explicacao da guarda e o escopo da meta com
+// o magic) empurrou a linha de 505 para mais de 512 caracteres. Como a linha
+// ja era a mais longa do [RESUMO], encurtou-se o que era redundante:
+//   - o rotulo do master passa a "nenhuma eleicao" (diz o facto medido e nao
+//     repete a frase inteira);
+//   - o escopo passa a "meta da conta" (a palavra diaria ja esta na linha);
+//   - a trava de lucro deixa de repetir "garante 0.50 USD ACIMA da entrada",
+//     porque o bloco do degrau ja imprime os mesmos dois numeros;
+//   - o parentetico do piso passa a "(fecho = MAX(piso, TP))".
+// Nenhuma informacao foi perdida: sai texto repetido, fica tudo o que e medido.
+
+// v1.2.285 (09/12/2026) - P1.3772 a P1.3778: SETE LINHAS DO JOURNAL QUE
+// AFIRMAVAM MAIS DO QUE MEDIAM.
+// MEDIDO em 08 e 09/12/2026 na conta demo 1302510369 (XMGlobal-MT5 6),
+// BTCUSD e ETHUSD M15, build v1.2.284:
+//   (1) P1.3772 Core/GateState.mqh - "[GATE] latch restaurado | BTCUSD |
+//       vela=1970.01.01 00:00 | idade=0s | claim=livre | ultimo=sem registo"
+//       as 22:50:07. TimeToString(0) nao e uma vela e "idade=0s" ao lado de
+//       uma vela de 1970 le-se como guarda fresca quando a guarda nunca foi
+//       gravada. Passa a "vela=sem registo (nunca gravada)" e "idade=-".
+//   (2) P1.3773 AI/AIEngine.mqh - "[ADV AI] Score 66.00 | Min 30.00 | Symbol
+//       BTCUSD". O "Min" (MinAIConfidence) so veta quando AIGateRequired() e
+//       verdadeiro, e nesta conta (EnableAutonomousMode=true) nao veta, tanto
+//       que a entrada seguiu com SCORE=39.30 e [VALIDATION] APPROVED no mesmo
+//       ciclo. Passa a "piso(VETO)" ou "minimo consultivo(NAO veta)".
+//   (3) P1.3774 Monitoring/ProductionChecklist.mqh - "[CHECKLIST] 16/17
+//       passed | falhas: Scanner(opcional) | READY=SIM". m_all_passed so
+//       reprova item CRITICO, logo READY=SIM significa apenas "sem falha
+//       critica". Passa a "READY(sem falha critica)=" com o numero de itens
+//       OPCIONAIS reprovados escrito ao lado.
+//   (4) P1.3775 Core/MarketScanner.mqh - "[SCANNER] BLOCK | ExecFail |
+//       Signal=1" repetido 1946 vezes. "ExecFail" sugere falha no broker mas
+//       a ordem NUNCA foi enviada: foi o ManualGuard a recusar antes do
+//       OrderSend (9 linhas [POSITION GUARD] de 20:51 a 21:32). O balde
+//       mantem-se para nao quebrar greps e o texto passa a nomear o motivo e
+//       a avisar que a ordem pode nao ter chegado ao broker.
+//   (5) P1.3776 Monitoring/OperatorBrief.mqh - "[RESUMO] ... | escada OFF
+//       (break-even em R) | stop=sem stop" na posicao #2009411899. O
+//       parentesis prometia uma gestao que nao existe, porque BTCUSD e ETHUSD
+//       estao anexados com EnableMoneyLadder=false E EnableBreakEven=false.
+//       Passa a depender de EnableBreakEven.
+//   (6) P1.3777 AI/LearningHistory.mqh - "[LEARN] resumo | ... MELHOR_HORA=
+//       1h(100%) ... PIOR_HORA=...". A hora vem de LearningServerHour(), isto
+//       e do create_time dos deals, que e hora de SERVIDOR (servidor = local
+//       + 5h), e a linha nao o dizia. Passa a "[hora SERVIDOR]" (confirmado
+//       que nao e amostra de n=1: HourWinRate exige total >=
+//       LearningHourMinTrades=4).
+//   (7) P1.3778 Enterprise/SafetyManager.mqh - "[SAFETY] SafetyManager
+//       initialized | DailyLoss=... | DailyDD=...% | MaxTrades=200 |
+//       MinMargin=..." anunciava tres freios diarios que, neste simbolo, estao
+//       DESLIGADOS por EnableCryptoNoDailyBrake + CryptoSymbolsList. Passa a
+//       acrescentar " | ATENCAO: simbolo cripto - DailyLoss/DailyDD/MaxTrades
+//       NAO se aplicam (EnableCryptoNoDailyBrake)" quando
+//       CryptoDailyBrakeOff(_Symbol) e verdadeiro, e nada quando nao e.
+// SO TEXTO DE JOURNAL: nenhum input de risco por operacao, lote, SL, TP,
+// spread, RR, confianca de IA ou regra de entrada foi alterado, e nenhuma
+// guarda foi desligada.
+// As SEIS fontes de identidade passam a 1.2.285 / 1.485.
+// v1.2.284 (08/12/2026) - P1.3771: TRES LINHAS DO JOURNAL QUE AFIRMAVAM MAIS DO
+// QUE MEDIAM.
+// MEDIDO em 08/12/2026 na conta demo 1302510369 (XMGlobal-MT5 6), BTCUSD e
+// ETHUSD M15, build v1.2.283:
+//   (1) "[RESUMO] ... | trades=3 | acerto=0.0% (0W/0L hist)" as 22:18:58 no
+//       BTCUSD. OperatorBriefWinRate devolve pct=0.0 quando fechados==0, logo
+//       a linha publicava "0% de acerto" sem amostra nenhuma. Passa a
+//       "sem fechados (0W/0L hist)" quando nao ha nenhum trade fechado.
+//   (2) "[FUNIL] AllowTrade=0 | (sem bloqueio AllowTrade)" as 22:33:27 no
+//       BTCUSD. O rotulo lia-se como "permissao desligada" e a MESMA linha
+//       dizia que nao havia bloqueio. O numero e g_scanQtd[SCAN_ALLOW_TRADE],
+//       uma contagem de BLOQUEIOS feitos por esse portao. Passa a
+//       "bloqueios_AllowTrade=" com o parentetico "(nenhum bloqueio por
+//       AllowTrade)".
+//   (3) "[SESSION] estado salvo | conta=1302510369 | dia=2026.12.09 |
+//       trades=3 | W=0 | L=4" as 21:18 e 22:19. "dia" era
+//       TimeToString(TimeCurrent()) em hora de SERVIDOR (servidor = local +
+//       5h), logo o journal anunciava um dia que ainda nao tinha comecado na
+//       maquina do dono; e "W"/"L" eram consecWins/consecLosses, isto e
+//       streaks, ao lado de "trades=" dizendo "4 perdas em 3 trades", que e
+//       impossivel. Passam a "dia_servidor=", "segW=" e "segL=".
+// SO TEXTO DE JOURNAL: nenhum input de risco por operacao, lote, SL, TP,
+// spread, RR, confianca de IA ou regra de entrada foi alterado.
+// As SEIS fontes de identidade passam a 1.2.284 / 1.484.
+// v1.2.283 (08/12/2026) - P1.3770: A PARCIAL PASSA A SER UMA VEZ POR POSICAO.
+// MEDIDO por leitura do codigo em 08/12/2026 em Core/PositionManager.mqh:
+// ManagePositions() chama PartialClose() a CADA tick e a funcao nao guardava
+// estado, por isso a v1.2.282 - que ja tinha tirado o fecho a 1xATR CONTRA a
+// posicao - ainda deixava a posicao descer em cascata: com o lote 0.10 do ETH
+// cada passagem fechava 30% ou o volume_min e a posicao ia de 0.10 para 0.07,
+// 0.05, 0.03 e 0.02 em poucos ticks, ficando sem lote para o alvo de 6.00 USD
+// que e o objectivo do degrau GRANDE.
+// CORRECAO, dois sitios no mesmo ficheiro e nenhum limiar de risco: um registo
+// por ticket (g_partialDoneTickets, 64 posicoes, anel que descarta o mais
+// antigo) e consultado no inicio de PartialClose e so e gravado quando
+// trade.PositionClosePartial devolve true, de modo que cada posicao tem
+// exactamente uma parcial durante a vida do processo.
+// Nenhum input de risco por operacao, lote, SL, TP, spread, RR, confianca de
+// IA ou regra de entrada foi alterado.
+// As SEIS fontes de identidade passam a 1.2.283 / 1.483.
+// v1.2.282 (08/12/2026) - P1.3769: A PARCIAL SO EXISTE NO LUCRO E NUNCA FECHA
+// A POSICAO TODA.
+// MEDIDO em 08/12/2026, conta demo 1302510369, ETHUSD M15, magic 2026001,
+// build v1.2.281: 1 vitoria em 16 operacoes porque a parcial de 30% fechava
+// 100% da posicao a 1xATR CONTRA a entrada. Provas: #2009193820 SELL 0.03
+// @1419.53 fechou 15:00:02 em 1428.72/1428.82 (deals 1093120003/1093120010,
+// -0.18/-0.09) e #2009237054 SELL 0.03 @1434.46 fechou 15:08:01 em
+// 1444.68/1444.83 (deals 1093126602/1093126606, -0.20/-0.10). O journal nao
+// tem [SEM STOP] VIGIA FECHOU nem [SAIDA RAPIDA] nesses instantes: quem
+// fechou foi Core/PositionManager.mqh PartialClose().
+// CORRECAO, tres sitios no mesmo ficheiro: (1) distanciaAssinada passa a ser
+// assinada e a parcial sai cedo quando for menor que o gatilho, logo so
+// existe no lucro; (2) o volume a fechar passa a ser limitado por
+// maxPartial = volume - volume_min antes do floor para o step, com retorno
+// imediato quando maxPartial <= 0; (3) o piso MathMax(minLot,...) foi
+// removido, porque era ele que elevava 30% a 100% nos lotes pequenos.
+// Efeito: 0.10 fecha 0.03 e deixa 0.07; 0.03 fecha 0.01 e deixa 0.02; 0.01
+// (volume igual ao minimo, caso do BTCUSD) nao tem parcial nenhuma e o TP em
+// dinheiro manda sozinho. Nenhum input de risco, lote, SL, TP, spread, RR,
+// confianca de IA ou regra de entrada foi alterado.
+// As SEIS fontes de identidade passam a 1.2.282 / 1.482.
+// v1.2.281 (07/12/2026) - P1.3768: A TRAVA DE LUCRO A 2.00 PASSA A MANDAR NO
+// ALVO MESMO ACIMA DO TECTO MaxTargetPoints.
+// MEDIDO em 07/12/2026, conta real 391773676, BTCUSD H1, build v1.2.280: o
+// piso de 4.00 USD criado pelo P1.3766 (40000 pts em 0.010 lote) era
+// calculado em Core/ExecutionEngine.mqh e depois descartado, porque a
+// condicao de subida exigia ptsPiso <= MaxTargetPoints=30000. O clamp de cima
+// corre antes, o TP ficava no valor do cenario (20000 pts = 2.00 USD, o
+// proprio gatilho da trava) e o servidor fechava ao preco do TP antes de a
+// escada reescrever o alvo; nos tres trades do dia os TP nasceram a 1.01,
+// 2.07 e 2.035 USD.
+// CORRECAO, um sinal e um sitio: quando o alvo em dinheiro do degrau E a
+// extensao declarada da trava (GrowthLockProfitExtendUsd) e a trava esta
+// activa, esse piso deixa de ser limitado por MaxTargetPoints e a linha
+// [COST] TP ELEVADO passa a publicar "ACIMA DO TECTO". O tecto continua a
+// mandar no TP de cenario, no piso de custo, no alvo adaptativo e no clamp.
+// A sequencia do dono fica garantida por construcao: a ordem nasce SEM stop,
+// o alvo nasce em 4.00 USD, aos 2.00 USD de lucro a escada trava o stop
+// ACIMA da entrada com GrowthLockProfitGuaranteeUsd (0.50 USD) garantidos, e
+// o TP de 4.00 nunca e alcancado antes desse gatilho. Nenhum input de risco
+// por operacao, lote, SL, spread, RR, confianca de IA ou regra de entrada foi
+// alterado. As SEIS fontes de identidade passam a 1.2.281 / 1.481.
+// v1.2.280 (07/12/2026) - P1.3766: O ALVO DA ENTRADA NASCE EM 4.00 USD QUANDO
+// A TRAVA DE LUCRO A 2.00 ESTA ACTIVA, PARA A SEQUENCIA PEDIDA PELO DONO
+// ("ao tocar +2.00 o alvo sobe para 4.00 e o SL entra a +0.50 acima da
+// entrada") NAO SER PERDIDA POR UM TP DO SERVIDOR MAIS CURTO.
+// MEDIDO em 07/12/2026 nos tres trades do EA (conta real 391773676): os TP
+// nasceram a 1.01, 2.07 e 2.035 USD (#270636199, #270632195 e #270638982).
+// Com TP em 1.01 USD o lucro nunca chega aos 2.00 e a trava nunca arma; com
+// TP em 2.035 USD o servidor fecha ao preco do TP antes de a escada reescrever
+// o alvo. CORRECCAO, um piso e um sitio: Management/GrowthPolicy.mqh
+// GrowthViableTargetUsd passa a devolver MAX(alvo do degrau, minimo viavel,
+// GrowthLockProfitExtendUsd) quando GrowthLockProfitEnabled esta ligado e
+// GrowthLockProfitTriggerUsd maior que zero; essa funcao e a fonte UNICA do
+// TP (Core/ExecutionEngine.mqh:395 e :1130) e do piso da escada
+// (Management/MoneyLadder.mqh:343). A ordem continua a nascer SEM stop; antes
+// dos 2.00 USD a exposicao e o stop out da conta. Aos 2.00 USD de lucro a
+// escada trava o stop acima da entrada com GrowthLockProfitGuaranteeUsd
+// (0.50 USD) garantidos e o alvo de 4.00 USD passa a ser alcancavel.
+// Nenhum input de risco por operacao, lote, SL, spread, RR ou regra de
+// entrada foi alterado: muda o ALVO de saida, que passa a ser o pedido.
+// As SEIS fontes de identidade passam a 1.2.280 / 1.480.
+
+// v1.2.279 (07/12/2026) - P1.3762: O VIGIA SEM STOP CORTA A 1.0 R DECLARADO,
+// E NAO A 1.5 R. MEDIDO no #270638982 (BTCUSD, conta real 391773676,
+// 07/12/2026): a entrada publicou risco de referencia 12000 pts (1.20 USD ao
+// lote minimo 0.01) e o vigia sem stop fechou a posicao a 26840 pts
+// (2.68 USD), ou seja 2.23x o risco que o proprio motor de risco anunciou.
+// A regra do dono e um corte por operacao, nao um multiplo do ATR.
+// CORRECAO em Core/PositionManager.mqh, dentro de CheckStoplessEmergency e
+// ANTES do bloco do congelamento da v1.2.277: com EnableStoplessEntry ligado
+// a distancia de emergencia passa a ser dividida por
+// RealGuardStoplessEmergencyRMult(), porque StoplessEmergencyDistance ja vale
+// UM R vezes esse multiplicador - dividir devolve exactamente o 1.0 R que o
+// motor de risco publicou na entrada, sem inventar um segundo R. O tecto em
+// USD (StoplessRiskCapPoints) continua a apertar por cima e a distancia
+// congelada na abertura da posicao (StoplessFrozenLimit, v1.2.277) continua a
+// ser a que manda, para o limite nao crescer com o ATR depois da entrada.
+// Nenhum alvo, lote, spread, RR, confianca de IA, regra de entrada ou de saida
+// foi alterado: muda apenas onde o corte sem stop dispara, e dispara mais
+// cedo. AVISO REGISTADO: com StoplessEmergencyPoints=-1 (valor em vigor no
+// grafico) o vigia continua DESLIGADO por decisao expressa da v1.2.278, logo
+// esta correcao so passa a morder no dia em que o vigia for religado.
+// As SEIS fontes de identidade passam a 1.2.279 / 1.479.
+// v1.2.278 (07/12/2026) - P1.3761: O KILL SWITCH AUTOMATICO DEIXA DE MENTIR
+// AO OPERADOR. MEDIDO em 07/12/2026 (Q-226/P1.3758): o EA armou-se sozinho
+// cinco vezes por DRAWDOWN ALTO e escreveu sempre "entradas BLOQUEADAS
+// (apagar o ficheiro para rearmar)" - mas a via automatica vivia SO em
+// memoria e NUNCA escreveu XAU_AI_PRO\KILL_SWITCH.flag. A instrucao era
+// impossivel de cumprir: apagar um ficheiro que nao existe nao rearma nada,
+// e a unica saida era reiniciar o EA (F7). Pior: ao reiniciar, o motivo do
+// bloqueio desaparecia sem rasto em disco.
+// CORRECAO em Core/KillSwitch.mqh, sem mudar a decisao de bloquear:
+//   1) ArmarAutomatico escreve um RELATORIO proprio,
+//      MQL5\Files\XAU_AI_PRO\KILL_SWITCH.auto.txt, com motivo, hora local e
+//      efeito. O relatorio NAO e o interruptor e NAO arma nada: o lockout
+//      persistente escrito por automatismo continua recusado (ver cabecalho),
+//      porque um bug no gatilho pararia o sistema sem ninguem perceber por que.
+//   2) O aviso periodico passa a dizer a verdade conforme a origem: MANUAL
+//      mantem "apagar o ficheiro para rearmar"; AUTOMATICO diz "so reiniciar
+//      o EA rearma" e nomeia o relatorio.
+//   3) O OnInit publica o relatorio da sessao anterior, para o motivo do
+//      bloqueio nao morrer no reinicio.
+// Nenhum gatilho, limite, lote, alvo, stop, spread, preco ou parametro de
+// risco foi alterado: o interruptor continua a bloquear exactamente quando
+// bloqueava, e continua a exigir reinicio para rearmar a via automatica.
+// v1.2.277 (07/12/2026) - P1.3762: O VIGIA SEM STOP DEIXA DE ALARGAR O RISCO.
+// MEDIDO no #270638982 (BTCUSD, conta real 391773676, build v1.2.276): a
+// entrada das 17:08:59 saiu com "risco de referencia=12000 pts" (= 1.20 USD
+// ao lote 0.01) e RR publicado 1.67; as 17:16:52 o vigia fechou a MESMA
+// posicao com perda 26840 pts (= 2.68 USD), porque recalculou o ATR no tick
+// do corte, ja com a volatilidade 46% maior. O risco que o EA anunciava nao
+// era o risco que o EA cortava: o RR publicado era ficcao (real ~0.76) e o
+// orcamento do dia estourou (64.82%/15.00%) num unico corte.
+// O limite passa a ficar FIXADO na primeira observacao da posicao sem stop
+// -- o instante da abertura, portanto a MESMA R que o motor de risco
+// publicou. Vale por posicao, nunca sobe ao vivo dentro da mesma. O tecto
+// em USD (StoplessRiskCapPoints) continua a apertar por cima, ao vivo.
+// Nenhum lote, alvo, regra de entrada ou de saida, RR, spread, preco ou
+// input de risco foi alterado.
+// v1.2.276 (07/12/2026) - P1.3760: O PISO DA IA DEIXA DE PRECISAR DE F7.
+//
+// PEDIDO DO DONO as 16:34 de 07/12/2026: "eu quero tudo automatico".
+// O bloqueio vivo na altura era [AI] AUTORIDADE RECUSADA com score=42.90
+// contra piso=70.00: o EA estava autorizado, permitido e livre e mesmo assim
+// parado, porque AIAuthorityMinScore so mudava com F7 no grafico - e o
+// re-attach repoe os 272 inputs guardados, com risco de zero silencioso num
+// input de risco em conta real.
+//
+// O QUE MUDA: AI/AIEngine.mqh ganha PisoAutoridadeIA(), que le
+// <Files>\XAU_AI_PRO\ai_floor.txt com cache de 5 s e devolve esse valor no
+// lugar do input. O ficheiro aceita "40.0" ou "AIAuthorityMinScore=40.0";
+// ausente, ilegivel ou fora de 0..100 vale o input, como antes. A linha
+// [AI] PISO publica o valor efectivo sempre que ele muda, para a afinacao
+// ficar auditavel no journal.
+//
+// NENHUMA GUARDA E DESLIGADA e nenhum parametro de risco muda: MTF,
+// tendencia, spread, custo, noticias, RequireStopLoss, o veto do validador,
+// lote, stop, alvo, RR, RiskPercent, MaxDailyLossPercent, MaxDrawdownPercent
+// e AIHasSignalAuthority ficam iguais. O que muda e QUEM fornece o piso.
+// Identidade: as SEIS fontes passam a 1.2.276 / 1.476.
+//
+// AVISO AO OPERADOR: compilar recarrega o EA no grafico com os inputs que ja
+// estao la (nao ha re-attach nem reconstrucao de parametros). O ficheiro
+// ai_floor.txt, esse, vale a quente em 5 s, sem reiniciar nada.
+// v1.2.275 (07/12/2026) - P1.3759: A LINHA DA AUTORIDADE DA IA PASSA A DIZER A VERDADE.
+//
+// MEDIDO em 07/12/2026 as 16:19:12, conta real 391773676, BTCUSD H1, build
+// v1.2.274, no primeiro ciclo depois do reinicio que desarmou o kill switch:
+//   [AI] AUTORIDADE RECUSADA | BTCUSD | ai=1 | score=42.90 | piso=70.00
+//     | mtf=A FAVOR | motivo=MTF contra a IA | decisao=SEM SINAL
+// A MTF estava A FAVOR e o score estava 27.10 pontos ABAIXO do piso, mas a
+// linha culpou exactamente a guarda que aprovou e escondeu a que recusou. A
+// causa e uma inversao no texto: iaNoPiso vale (AI_Score >= AIAuthorityMinScore),
+// portanto quando e TRUE o score passou e o motivo so pode ser a MTF; quando e
+// FALSE o motivo e o score. O par estava trocado desde a v1.2.271.
+//
+// O QUE MUDA: SO A FRASE. A decisao ja era tomada por iaNoPiso && iaNaMTF e
+// continua igual; AIHasSignalAuthority, AIAuthorityMinScore, MinAIConfidence,
+// EnableMTFConfirmation, o veto do validador, o fallback tecnico, o lote, o
+// stop, o alvo, o spread, o RR e todos os parametros de risco ficam iguais.
+// A classe do erro e a mesma do v1.2.272 (2): observabilidade que mente custa
+// mais do que a ausencia de log, porque manda o operador consertar o que esta
+// certo. Identidade: as SEIS fontes passam a 1.2.275 / 1.475.
+// v1.2.274 (07/12/2026) - P1.3754: A ZONA MORTA 45..55 DO RSI DEIXA DE MATAR O SINAL.
+//
+// MEDIDO em 07/12/2026, conta real 391773676, BTCUSD H1, build v1.2.273:
+//   [SCANNER] RESUMO | visitas=3679 | sinais=0 | trades=0 | NoSignal=3679
+//   [AI] AUTORIDADE RECUSADA | BTCUSD | ai=-1 | score=40.80 | piso=70.00
+//     | mtf=CONTRA | motivo=MTF contra a IA | decisao=SEM SINAL
+// Nenhum motor produzia sinal: o tecnico ficava em zona morta e a IA abaixo
+// do piso. Correcao ESCOLHIDA PELO DONO (opcao b): patch da regra tecnica na
+// copia canonica, sem tocar em AIAuthorityMinScore.
+//
+// A REGRA DE PULLBACK FICA INTACTA. Em Core/SignalCore.mqh acrescenta-se um
+// SEGUNDO gatilho, de CONTINUACAO DE TENDENCIA, que so e avaliado quando o
+// primeiro nao deu sinal: a direccao vem da tendencia (EMA50 vs EMA200) e o
+// gatilho vem da viragem do RSI em torno do MEIO da banda configurada
+// (rsiMeio = (RSIPullbackBuy+RSIPullbackSell)*0.5 = 50.0 nesta conta).
+// Continua a exigir tendencia a favor E RSI a virar, em lados opostos, e a
+// confirmacao M15 (v1.2.244) continua a ser exigida para as duas regras.
+//
+// NENHUM parametro de risco muda: RSIPullbackBuy/Sell continuam 45/55,
+// RiskPercent, MicroAccountRiskCapUsd, MaxDailyLossPercent, MaxDrawdownPercent,
+// spread, RR, lote, alvo, stop, AIAuthorityMinScore e o veto do validador
+// ficam iguais. O que muda e apenas QUANTAS configuracoes de mercado produzem
+// sinal. Identidade: as SEIS fontes passam a 1.2.274 / 1.474 (comentario e
+// #property version, version e description do .mqproj,
+// Enterprise/VersionManager.mqh e Monitoring/EventEmitter.mqh).
+//
+// AVISO AO OPERADOR: compilar NAO reanexa. O .ex5 novo so governa o grafico
+// depois de o EA ser reanexado, e o re-attach repoe os inputs guardados no
+// grafico. Verificar o risco por operacao antes de reanexar.
+
+// v1.2.273 (07/12/2026) - P1.3743: AS GUARDAS DE ENTRADA SOBREVIVEM A RECARGA.
+//
+// MEDIDO em 07/12/2026 (Q-213 e Q-214): o latch por vela, a porta de abertura
+// atomica e o intervalo minimo por simbolo viviam SO em GlobalVariable e
+// morriam com a instancia. A frota recarregou 23 vezes num dia (P1.3746); na
+// primeira dessas janelas sairam tres ordens reais BUY 0.05 na MESMA vela M5
+// de SOLUSD em 101 s (-0,71 USD), com [STOP] motivo=1 e [START] entre a
+// primeira e a segunda.
+// Passa a gravar e a restaurar esse estado em
+// Common\Files\XAU_AI_PRO\gate_<simbolo>_<login>.bin (Core/GateState.mqh) e a
+// usar uma vela de latch com timeframe proprio (input LatchTF=PERIOD_M5),
+// igual em todos os graficos da frota.
+// Nenhum limite, lote, alvo, stop, spread, preco, RR, confianca da IA, regra
+// de entrada/saida ou parametro de risco foi alterado.
+//
 //
 // v1.2.268 (07/12/2026) - O VIGIA SEM STOP PASSA A TER DONO (P1.3737).
+// v1.2.272 (07/12/2026) - AUDITORIA DO PATCH v1.2.271 (decisao do dono).
+//
+// O diff do v1.2.271 contra o commit 240a013 mostrou DUAS coisas que o
+// proprio changelog nao declarava. Ambas fecham aqui.
+//
+// (1) AFROUXAMENTO NAO DECLARADO. No ramo da IA SEM autoridade, o v1.2.271
+// trocou "AI_Score>75" por "AI_Score>=AIAuthorityMinScore", o que baixou a
+// fasquia de > 75 para >= 70 (AIAuthorityMinScore=70.0 nesta conta) e passou
+// a aceitar o proprio 75.0, antes recusado. O argumento escrito era "o numero
+// passa a ter um dono so", mas o piso que governa o ramo COM autoridade nao
+// e a barra historica do ramo SEM autoridade. Reposto o rigor original:
+// AI_Score>75, comentado em AI/AIEngine.mqh. Fica INERTE enquanto
+// AIHasSignalAuthority=true (e o caso do grafico em vigor) e so contaria no
+// dia em que a autoridade fosse desligada - que e exactamente quando o
+// afrouxamento ia decidir.
+//
+// (2) LINHA QUE MENTIA SOBRE A DECISAO. "[AI] AUTORIDADE RECUSADA | ...
+// | decisao=TECNICO" saia mesmo quando o tecnico tambem nao tinha sinal e a
+// funcao devolvia 0. A decisao passa a ser tomada uma vez (techServe), a
+// linha publica "decisao=TECNICO" ou "decisao=SEM SINAL" conforme o que vai
+// ser devolvido, e o mesmo booleano evita chamar MTFApproved duas vezes.
+//
+// NENHUMA guarda muda: EnableMTFConfirmation, AIHasSignalAuthority,
+// AIAuthorityMinScore, MinAIConfidence, spread, RR, lote, alvo, stop e o veto
+// do validador ficam iguais. Identidade: as SEIS fontes passam a 1.2.272 /
+// 1.472 (comentario e #property version, version e description do .mqproj,
+// Enterprise/VersionManager.mqh e Monitoring/EventEmitter.mqh).
+//// v1.2.271 (07/12/2026) - A AUTORIDADE DA IA DEIXA DE SALTAR O PROPRIO
+// PISO E A MTF (coerencia IA x MTF, a mesma classe do P1.3675).
+//
+// MEDIDO em 07/12/2026, conta real 391773676, BTCUSD H1, build v1.2.270:
+//   [AI] PYTHON | BTCUSD | SELL | PRICE=47656.25 | SELL=39.62%
+//   [FUNIL] AllowTrade=75 | VAL_MTF=75
+//   [VALIDATION] BLOCK | MTF | BTCUSD   (100% dos sinais)
+// O tecnico ja tinha desistido do SELL (ConfirmSellMTF exige EMA20<EMA50
+// na H1 e a EMA20 estava ACIMA), mas GetCombinedSignal devolvia o SELL da
+// IA porque o ramo AIHasSignalAuthority fazia "if(ai!=0) return ai;" sem
+// olhar a AIAuthorityMinScore nem a EnableMTFConfirmation. Resultado: 100%
+// dos sinais nasciam para morrer no validador, com score 39.62 contra um
+// piso de 75.00.
+//
+// Correcao: a IA continua a decidir QUANDO passa as duas guardas; se nao
+// passa, a decisao desce ao TECNICO, que ja nasce filtrado pela MTF na
+// origem (v1.2.244/P1.3675) e volta a ser julgado pelo validador. O literal
+// 75 que restava no ramo sem autoridade passa a ler AIAuthorityMinScore,
+// para o numero ter um dono so.
+//
+// NENHUMA GUARDA FOI DESLIGADA: EnableMTFConfirmation, AIHasSignalAuthority,
+// AIAuthorityMinScore, MinAIConfidence, spread, RR, lote, alvo, stop e o
+// veto do validador ficam iguais. Identidade: as SEIS fontes passam a
+// 1.2.271 / 1.471 - o #property version e o "version" do .mqproj estavam
+// em 1.469 (= v1.2.269), uma versao atras, e ficam alinhados.
+//
+
+// v1.2.270 (07/12/2026) - OPERAR SO BTCUSD (decisao do dono).
+//
+// Input nova TradeSymbolAllowlist (Core/Config.mqh, default "BTCUSD") e
+// guarda no inicio de ExecuteTrade: nenhum simbolo fora da lista recebe
+// ordem, venha o pedido do scan interno, do CopilotHub (BUY/SELL/AI_ENTRY)
+// ou de um grafico reaparecido noutro simbolo. Vazio = sem restricao.
+// O motivo medido esta no cabecalho da input: 3 entradas SOLUSD de 06/12
+// fecharam no mesmo segundo, -0,71 USD, porque o spread era maior que o
+// stop do vigia.
+//
 //
 // DEFEITO MEDIDO em 06/12/2026, conta real 391773676, 5 instancias abertas
 // (BTCUSD M5/H1, ETHUSD M5, SOLUSD M5, DOGEUSD M5), build v1.2.267:
@@ -168,7 +1355,7 @@
 // limite, lote, alvo, stop, spread, preco, RR, regra de entrada ou de saida,
 // ou parametro de risco foi alterado: muda rotulo de comentario e o travao do
 // CI.
-#property version   "1.469"
+#property version   "1.554"
 
 #include <Trade/Trade.mqh>
 
@@ -319,11 +1506,15 @@ CTrade trade;
 #include "Monitoring/SystemStatus.mqh"  // ETAPA 15.6: snapshot JSON para o app
 #include "Monitoring/TradeLogger.mqh"
 #include "Monitoring/Logger.mqh"          // v1.2.95: LoggerInit() no OnInit
-// P2.11: desligado por omissao (Monitoring/TradeLoggerSQLite.mqh precisa de
-// Database.mqh, que nao existe). Ver o cabecalho desse ficheiro.
-#ifdef XAI_USE_TRADELOG_SQLITE
+// P1.3823 (12/12/2026): O PORTAO DESTE INCLUDE TINHA UM MOTIVO QUE JA' NAO
+// EXISTE. O comentario anterior dizia que Monitoring/TradeLoggerSQLite.mqh
+// precisa de Database.mqh, ficheiro que nao existe; o proprio cabecalho do
+// modulo (P2.11, v1.2.121) declara que esse include foi removido porque o
+// SQLite e' NATIVO da linguagem. Medido em 12/12/2026 19:34 no agente do
+// tester (run 7718549609897580511): o modulo compila 0 errors / 0 warnings
+// e grava e le uma linha completa pela API Database*. O include passa a ser
+// incondicional.
 #include "Monitoring/TradeLoggerSQLite.mqh"  // v1.2.116: SQLite nativo para histórico de trades
-#endif   // XAI_USE_TRADELOG_SQLITE
 #include "Monitoring/PerformanceAnalyzer.mqh"
 #include "Monitoring/Statistics.mqh"
 #include "Monitoring/OperatorBrief.mqh"   // v1.2.19: resumo periodico para o operador
@@ -913,7 +2104,8 @@ bool InitializeModules()
       // if(diagOK), que e o que o texto sempre quis dizer.
       if(diagOK)
       {
-         if(LogInicioDetalhe()) Print("[DIAG] TODOS OS TESTES PASSARAM");
+         // v1.2.290 (09/12/2026) - P1.3784: dizer QUANTAS checagens passaram.
+         if(LogInicioDetalhe()) PrintFormat("[DIAG] TODOS OS TESTES PASSARAM | checagens=%d | falhas=0", DiagnosticsCount());
       }
       else
       {
@@ -994,6 +2186,13 @@ bool InitializeModules()
    if(AccountLogGatePodeImprimir("killswitch_arranque", XAI_KS_LOG_SEC))
       Print("[KILL SWITCH] estado no arranque | ", CKillSwitch::Estado());
 
+   // v1.2.278 (P1.3761): se a sessao anterior foi parada pelo interruptor
+   // AUTOMATICO, o motivo fica em disco e passa a ser publicado aqui. Sem
+   // esta linha, o unico registo do que aconteceu morria no reinicio.
+   // v1.2.316 (P1.3809): publicado uma vez por relatorio, com idade e
+   // vigencia. Um relatorio de dois dias atras nao pode afirmar bloqueio.
+   CKillSwitch::PublicarRelatorioAnterior();
+
 //------------------------------------------------
 // ETAPA MCP - SERVIDOR MCP (Model Context Protocol)
 //------------------------------------------------
@@ -1012,17 +2211,19 @@ bool InitializeModules()
         }
       else
         {
-         MCPServer.Init(MCPServerToken);
+         string mcpOrigem = "";
+         const string mcpToken = MCPResolveToken(MCPServerToken, mcpOrigem);
+
+         MCPServer.Init(mcpToken);
          if(MCPServer.IsEnabled())
            {
             if(AccountLogGatePodeImprimir("mcp", 3600))
-               Print("[MCP] servidor ativo | metodos=", MCPServer.SelfTest());   // P2.08: prova de vida
+               Print("[MCP] servidor ativo | metodos=", MCPServer.SelfTest(), " | token de ", mcpOrigem);   // P2.08: prova de vida
            }
          else
            {
             if(AccountLogGatePodeImprimir("mcp_fail", 3600))
-               Print("[MCP] nao arrancou | token com ", StringLen(MCPServerToken),
-                     " caracteres, minimo ", MCP_MIN_TOKEN_LEN, " (input MCPServerToken)");
+               Print("[MCP] nao arrancou | ", mcpOrigem);
            }
         }
      }
@@ -1478,6 +2679,47 @@ void PerformanceSave()
 //+------------------------------------------------------------------+
 //|                                                                  |
 //+------------------------------------------------------------------+
+//+------------------------------------------------------------------+
+//| P1.3821 - TOKEN DO COPILOT: INPUT OU FICHEIRO PRIVADO            |
+//|                                                                  |
+//| O CopilotHubToken era o unico segredo deste EA que ainda vivia em |
+//| texto claro no .chr do grafico, que e' o que o P1.3818 corrigiu    |
+//| para o token do MCP. O padrao passa a ser o mesmo:                |
+//|   MQL5\Files\XAU_AI_PRO\secrets.d\copilot_token.txt               |
+//| (uma linha, 8+ caracteres; Files/XAU_AI_PRO esta' no .gitignore).  |
+//| Precedencia: input com 8+ caracteres, senao o ficheiro. O journal  |
+//| publica a ORIGEM e o comprimento, nunca o valor.                   |
+//+------------------------------------------------------------------+
+#define COPILOT_TOKEN_FILE    "XAU_AI_PRO\\secrets.d\\copilot_token.txt"
+#define COPILOT_MIN_TOKEN_LEN 8
+
+string CopilotTokenEfetivo(string &origem)
+{
+   origem = "";
+
+   if(StringLen(CopilotHubToken) >= COPILOT_MIN_TOKEN_LEN)
+     {
+      origem = "input CopilotHubToken (" + IntegerToString(StringLen(CopilotHubToken)) +
+               " caracteres)";
+      return(CopilotHubToken);
+     }
+
+   // MCPLoadTokenFromFile (Core/MCPServer.mqh, P1.3818) ja' remove espacos,
+   // CR/LF e o BOM UTF-8 que o Notepad grava por omissao, e exige o mesmo
+   // minimo de 8 caracteres - logo os dois canais seguem o mesmo contrato.
+   string doFicheiro = "";
+   if(MCPLoadTokenFromFile(COPILOT_TOKEN_FILE, doFicheiro))
+     {
+      origem = "ficheiro MQL5\\Files\\" + COPILOT_TOKEN_FILE + " (" +
+               IntegerToString(StringLen(doFicheiro)) + " caracteres)";
+      return(doFicheiro);
+     }
+
+   origem = "sem token valido: input com " + IntegerToString(StringLen(CopilotHubToken)) +
+            " caracteres e ficheiro MQL5\\Files\\" + COPILOT_TOKEN_FILE + " ausente ou ilegivel";
+   return("");
+}
+
 int OnInit()
   {
    // v1.2.87 (02/11/2026) - P1.74: eram 9 linhas (3 separadores + 6 campos)
@@ -1493,6 +2735,23 @@ int OnInit()
    // vinha. Passa a publicar no arranque a regra de risco em vigor. Nao
    // decide nada e nao altera limite nenhum.
    DeclararRegimeDeRisco();
+   // v1.2.340 (17/12/2026) - R2: retrato do portao de expectancia medida no
+   // arranque, permita ou bloqueie. Prova positiva/negativa sem depender de
+   // uma entrada acontecer: o veredicto sai com os numeros que o sustentam.
+   EdgeGateDescribe(_Symbol);
+
+   // v1.2.295 (09/12/2026) - P1.3789: NENHUMA INSTANCIA DIZIA QUAL LISTA DE
+   // SIMBOLOS ESTAVA EM VIGOR, e por isso o ETHUSD ficou bloqueado sem uma
+   // unica linha a explicar por que. MEDIDO em 09/12/2026 09:21:00 no grafico
+   // do ETHUSD: "[RISK] SIMBOLO FORA DA LISTA | ETHUSD | permitidos=BTCUSD |
+   // nenhuma ordem enviada" - o grafico do ETH nao podia abrir ETH. A recusa
+   // existia, mas so aparecia no instante em que ja havia sinal (DiagGate 3600
+   // s); quem olhasse para o arranque nao via nada de errado. Passa a publicar
+   // a lista efectiva no arranque, ao lado da regra de risco. Nao decide nada.
+   PrintFormat("[ALLOWLIST] simbolo_do_grafico=%s | pode_executar=%s | lista_em_vigor=%s",
+               _Symbol,
+               (SymbolAllowedToTrade(_Symbol) ? "SIM" : "NAO"),
+               (TradeSymbolAllowlist == "" ? "(vazia - sem restricao)" : TradeSymbolAllowlist));
 
    // v1.2.192 (10/11/2026) - P1.3520: o estado de permissao POR GRAFICO passa a
    // ser legivel no instante em que muda. MEDIDO em 10/11/2026 nos 15 graficos:
@@ -1541,15 +2800,49 @@ int OnInit()
    // regra de execucao muda, so a verbosidade.
    trade.LogLevel(LOG_LEVEL_ERRORS);
 
+   //==================================================
+   // v1.2.273 (07/12/2026) - P1.3743: AS GUARDAS DE ENTRADA SOBREVIVEM A RECARGA
+   //
+   // MEDIDO em 07/12/2026 (Q-213): o latch por vela, a porta de abertura e o
+   // intervalo minimo por simbolo viviam SO em GlobalVariable, que o cliente
+   // apaga no instante em que o programa sai do grafico. A frota recarregou 23
+   // vezes num dia (P1.3746) - 23 janelas com o anti-duplicacao vazio. Na
+   // primeira delas sairam tres ordens reais BUY 0.05 na MESMA vela M5 de
+   // SOLUSD em 101 s (-0,71 USD).
+   // Aqui o que esta em disco volta a ser semeado antes do primeiro tick.
+   // Nao muda limite, lote, alvo, stop, spread, preco, RR nem risco: so repoe
+   // guardas que ja existiam e que a recarga apagava.
+   //==================================================
+   Print("[GATE] vela de referencia | LatchTF=", EnumToString(LatchTF),
+         " | segundos=", PeriodSeconds(LatchTF),
+         " | intervalo minimo=", MinSecondsBetweenTradesPerSymbol, "s");
+
+   GateStateRestoreAll(LATCH_PREFIX, OPENCLAIM_PREFIX, LASTTRADE_PREFIX,
+                       (long)AccountInfoInteger(ACCOUNT_LOGIN));
+
    // P1.3644 - o canal remoto passa a declarar no arranque se esta ARMADO.
    // Sem esta linha, EnableCopilotHub=false, token vazio e hub calado produzem
    // o mesmo journal mudo, e o dono nao tem como saber qual dos tres e'.
    // O token NUNCA e' impresso: so o comprimento, que basta para provar que
    // foi colado e que nao foi truncado.
-   Print("[COPILOT] canal | ligado=", (EnableCopilotHub ? "SIM" : "NAO"),
-         " | token=", (StringLen(CopilotHubToken) >= 8
-                       ? "presente(" + IntegerToString(StringLen(CopilotHubToken)) + ")"
+   // v1.2.291 (09/12/2026) - P1.3785: "ligado=SIM" era o INPUT EnableCopilotHub e
+   // nao o canal. CopilotHubPoll() sai em "StringLen(copilotTok) < 8" (P1.3821: o
+   // token resolvido) antes de qualquer WebRequest, e o journal publicava "ligado=SIM | token=ausente" (medido
+   // 09/12/2026 08:32:47.460 e .573): canal armado que nao puxa nada. Passa a declarar
+   // o input, o token e um veredicto efetivo=, que e o unico que diz se a ponte esta no ar.
+   string copTokOrigem = "";
+   string copTok = CopilotTokenEfetivo(copTokOrigem);
+
+   Print("[COPILOT] canal | input EnableCopilotHub=", (EnableCopilotHub ? "SIM" : "NAO"),
+         " | token=", (StringLen(copTok) >= COPILOT_MIN_TOKEN_LEN
+                       ? "presente(" + IntegerToString(StringLen(copTok)) + ")"
                        : "ausente"),
+         " | origem=", copTokOrigem,
+         " | efetivo=", (!EnableCopilotHub
+                           ? "NAO (input desligado: nada e puxado)"
+                           : (StringLen(copTok) < COPILOT_MIN_TOKEN_LEN
+                              ? "NAO (sem token de 8+ caracteres: nenhum poll sai da maquina)"
+                              : "SIM (consulta a fila com x-token)")),
          " | url=", CopilotHubUrlEfetiva(),
          " | acoes=BUY,SELL,AI_ENTRY,CLOSE_ALL,PING,STATUS");
 
@@ -1700,6 +2993,25 @@ string JournalOneLine(string texto)
    for(int i = 0; i < 8; i++)
       StringReplace(texto, "| |", "|");
    return texto;
+  }
+
+// v1.2.287 (09/12/2026) - P1.3780: o journal do expert CORTA a mensagem.
+// MEDIDO em 09/12/2026 07:08-07:10 na conta demo 1302510369: as linhas
+// [STATUS] e [HEALTH] saem com EXACTAMENTE 511 caracteres e a meio da
+// palavra, sem avisar, e perdem os ultimos campos (Last Quality, DecisionLog).
+// JournalFit corta em 500 e ACRESCENTA que cortou; o fim perdido deixa de ser
+// invisivel.
+#define JOURNAL_LINE_MAX 500
+#define JOURNAL_CUT_TAG  " ... [CORTADO]"
+
+string JournalFit(string linha)
+  {
+   if(StringLen(linha) <= JOURNAL_LINE_MAX)
+      return linha;
+   int mantem = JOURNAL_LINE_MAX - StringLen(JOURNAL_CUT_TAG);
+   if(mantem < 0)
+      mantem = 0;
+   return StringSubstr(linha, 0, mantem) + JOURNAL_CUT_TAG;
   }
 
 //+------------------------------------------------------------------+
@@ -2030,24 +3342,52 @@ string CopilotHubUrlEfetiva()
    return(url + "/mt5/pull");
 }
 
+// v1.2.297 (09/12/2026) - P1.3790: O PORTAO DO COPILOT ERA UM 'return' MUDO.
+// MEDIDO em 09/12/2026 as 10:56: token presente(32) nos dois graficos, a URL
+// do hub na allowlist ("[WEBREQ] PERMITIDA | HTTP=401" pelo script
+// XAI_WebRequestCheck) e o journal SEM UMA linha de poll. Causa medida: depois
+// de reanexar o EA por template, MQL_TRADE_ALLOWED=0 (veredicto=3) e
+// CopilotHubPoll() saia antes de qualquer WebRequest, sem imprimir nada.
+// "Canal configurado" e "canal vivo" ficavam com o mesmo journal. Esta funcao
+// devolve exactamente o que CTradeGate::Ok() devolvia; a diferenca e que
+// NOMEIA o veredicto e o caminho da correcao. Nao altera nada de negociacao.
+bool CopilotPortaoAberto()
+{
+   int veredicto = (int)CTradeGate::Evaluate();
+   if(veredicto == TG_OK)
+      return(true);
+
+   if(DiagGateAllow(_Symbol, "COPILOT_HUB", "portao_" + IntegerToString(veredicto), 600))
+      Print("COPILOT: poll PARADO | portao de negociacao FECHADO | veredicto=", veredicto,
+            " | 1=terminal 2=conta 3=programa(MQL_TRADE_ALLOWED) 4=broker 5=sem ligacao",
+            " | nenhum pedido enviado ao hub",
+            " | se for 3: F7 > Comum > 'Permitir negociacao algoritmica'");
+
+   return(false);
+}
+
 bool CopilotHubPoll()
 {
    if(!EnableCopilotHub)
    {
       return(false);
    }
-   if(StringLen(CopilotHubToken) < 8)
+   // P1.3821: sem token no input, o ficheiro privado pode ter o token.
+   string copilotTokenOrigem = "";
+   string copilotTok = CopilotTokenEfetivo(copilotTokenOrigem);
+
+   if(StringLen(copilotTok) < COPILOT_MIN_TOKEN_LEN)
    {
       // Canal ARMADO sem credencial. Sem esta linha o operador ve
       // "ligado=SIM" no arranque e conclui que a ponte esta no ar, quando o
       // poll nem sai da maquina (medido em 06/12/2026: ligado=SIM,
       // token=ausente, zero WebRequest e zero erro no journal).
       if(DiagGateAllow(_Symbol, "COPILOT_HUB", "sem_token", 600))
-         Print("COPILOT: poll PARADO | CopilotHubToken vazio",
+         Print("COPILOT: poll PARADO | ", copilotTokenOrigem,
                " | o canal so consulta a fila com token de 8+ caracteres");
       return(false);   // sem token nao ha canal
    }
-   if(!CTradeGate::Ok())
+   if(!CopilotPortaoAberto())
    {
       return(false);
    }
@@ -2075,7 +3415,7 @@ bool CopilotHubPoll()
    char post[];
    char result[];
    string result_headers;
-   string headers = "x-token: " + CopilotHubToken;
+   string headers = "x-token: " + copilotTok;
 
    // 06/12/2026 - CORRECAO DE ENTREGA: a fila do hub e GLOBAL e o primeiro
    // grafico a fazer poll consumia a ordem de QUALQUER simbolo. MEDIDO em
@@ -2255,8 +3595,103 @@ void OnTick()
 //  (2) e o que torna o interruptor observavel enquanto o P0 mantem
 //      MQL_TRADE_ALLOWED=0 nos 13 graficos - sem isto, o kill switch ficaria
 //      atras de um portao fechado e nao se podia provar que funciona.
+   //------------------------------------------------
+   // v1.2.303 (09/12/2026) - P1.3796: A DEFESA DE CAPITAL CALAVA-SE QUANDO O
+   // PROPRIO INTERRUPTOR ARMAVA.
+   //------------------------------------------------
+   // MEDIDO em 09/12/2026 (conta demo 1302510369, BTCUSD e ETHUSD M15, hora
+   // LOCAL): o BTCUSD armou automaticamente as 17:35:27 e o ETHUSD as 17:42:17;
+   // a partir de cada um desses instantes NAO saiu mais nenhuma linha [EQUITY]
+   // desse grafico, e as 17:56:14 o CircuitBreaker ja lia 30.42% - acima dos
+   // 30.00% de MaxDrawdownPercent - sem que o [EQUITY] DRAWDOWN CRITICO, e o
+   // EmergencyCloseAll que ele dispara, alguma vez aparecesse. Causa: o return
+   // de CKillSwitch::Verificar logo abaixo saia do OnTick antes do bloco
+   // CheckEquityProtection() que o P1.3792 tinha subido para antes do PORTAO.
+   // Uma guarda que e' accionada pelo sintoma nao pode ser a que decide se a
+   // guarda seguinte corre. A leitura da conta e o fecho de emergencia (que so
+   // toca nas posicoes do magic DESTE EA) sobem para ANTES do interruptor, com
+   // o mesmo throttle de 30 s; o interruptor continua a barrar ENTRADAS no
+   // mesmo ponto de sempre.
+   {
+    static datetime xaiUltProtecaoAntesKS = 0;
+
+    if(xaiUltProtecaoAntesKS == 0 || TimeCurrent() - xaiUltProtecaoAntesKS >= 30)
+      {
+       xaiUltProtecaoAntesKS = TimeCurrent();
+       CheckEquityProtection();
+      }
+   }
+
+//------------------------------------------------
+// v1.2.306 (09/12/2026) - P1.3799: A GESTAO CONGELAVA COM O KILL SWITCH
+//------------------------------------------------
+// ORDEM DO DONO nesta sessao (opcao D): o EA nunca pode ficar com posicoes
+// proprias abertas sem gestao so porque uma trava disparou.
+//
+// MEDIDO por leitura do codigo, antes desta alteracao: a chamada a
+// ManagePositions() vivia DEPOIS do return de CKillSwitch::Verificar. Com o
+// interruptor armado - automaticamente as 17:35:27 no BTCUSD e as 17:42:17 no
+// ETHUSD, medido no journal desta conta - o OnTick saia nesse return e
+// trailing, break-even, escada em dinheiro e trava de lucro NAO corriam. A
+// nota de 07/12 (bloco "GESTAO DE POSICOES ABERTAS", mais abaixo) mantinha
+// essa ordem de proposito; esta e' a decisao que a substitui.
+//
+// O QUE SOBE, E O QUE NAO SOBE, com o motivo medido:
+//   (1) SOBE para antes do kill switch: gerir o que JA esta aberto nao abre
+//       posicao nenhuma, e uma paragem de emergencia nao deve desligar a
+//       proteccao do que ficou em mercado.
+//   (2) NAO sobe acima do guarda de COTACAO VELHA (CStalenessGuard, abaixo):
+//       um fecho parcial envia ordem a MERCADO e o preco lido estaria morto -
+//       decidir sobre preco parado e' adivinhar (F2.9, v1.2.178).
+//   (3) NAO sobe acima do portao de permissoes: sem MQL_TRADE_ALLOWED o
+//       servidor recusa qualquer alteracao de SL/TP (medido no P1.3792, nota
+//       logo abaixo), portanto a gestao ali so produziria erro. Por isso a
+//       condicao abaixo LE o portao antes de gerir.
+//   (4) A chamada antiga, mais abaixo no OnTick, sai: correria 2x por tick.
+//
+// CTradeGate::Evaluate() e' leitura pura de bits (Core/TradeGate.mqh:80); a
+// segunda chamada do mesmo tick, mais abaixo, nao tem efeito secundario.
+// Nenhum limite, lote, alvo, stop, spread, preco, RR ou parametro de risco
+// foi alterado, e nenhuma guarda foi removida ou relaxada.
+
+   if(PipelineIsMaster() &&
+      !CStalenessGuard::CotacaoVelha(_Symbol) &&
+      CTradeGate::Evaluate() == TG_OK)
+      ManagePositions();
+
    if(CKillSwitch::Verificar(MagicNumber, true))
       return;
+
+//------------------------------------------------
+// v1.2.299 (09/12/2026) - P1.3792: A PROTECCAO DE CAPITAL CORRIA ATRAS DO PORTAO
+//------------------------------------------------
+// MEDIDO em 09/12/2026 (conta demo 1302510369, BTCUSD e ETHUSD M15): com
+// MQL_TRADE_ALLOWED=0 (veredicto=3) o OnTick saia no portao abaixo e NUNCA
+// chegava a CheckEquityProtection(). Prova: mais de
+// duas horas de journal SEM UMA linha [EQUITY], com o drawdown a subir de
+// 28.42% para 53.46% (equity 5091.26 contra balance 10939.45). O kill switch
+// automatico armou UMA vez (10:37, 28.42% >= 24.00%) e nunca mais.
+// A rotina que sobe NAO abre posicao nenhuma: le a conta e corta entradas,
+// por isso sobe para ANTES do portao. O CKillSwitch
+// continua ACIMA e o portao continua a decidir ENTRADA: uma permissao que
+// falta nao pode deixar a conta sem defesa.
+   // v1.2.299 - P1.3792: a gestao (ManagePositions) NAO sobe para aqui de
+   // proposito: com o bit MQL_TRADE_ALLOWED=0 o servidor recusa qualquer
+   // alteracao de SL/TP, portanto trailing e break-even nao passariam aqui de
+   // qualquer forma; so a proteccao de capital, que LE a conta e nao envia
+   // ordem, corre acima do portao.
+
+   // Uma leitura a cada 30 s chega: o que se perde e' a latencia de 30 s na
+   // defesa quando o portao esta fechado, e o que se ganha e' nao escrever uma
+   // linha [EQUITY] por tick no journal. Com o portao aberto o fluxo normal
+   // abaixo volta a avaliar a cada tick.
+   static datetime xaiUltProtecaoEquity = 0;
+
+   if(xaiUltProtecaoEquity == 0 || TimeCurrent() - xaiUltProtecaoEquity >= 30)
+     {
+      xaiUltProtecaoEquity = TimeCurrent();
+      CheckEquityProtection();
+     }
 
    ETradeGate tradeGate = CTradeGate::Evaluate();
 
@@ -2395,6 +3830,24 @@ void OnTick()
      }
 
 //------------------------------------------------
+// GESTAO DE POSICOES ABERTAS (v1.2.279)
+//------------------------------------------------
+// DECISAO DO DONO em 07/12/2026. MEDIDO no mesmo dia: com o freio diario
+// armado (PerdaDia 64.82% / 15.00%) o OnTick retornava em
+// CSafetyManager::CheckAll() e NUNCA chegava a ManagePositions(). Trailing,
+// break-even, escada em dinheiro e a trava de lucro (arma 2.00, garante 0.50
+// acima da entrada) ficavam parados exactamente quando havia posicao aberta
+// a defender. Gerir o que esta aberto nao e abrir posicao nova: a gestao
+// sobe para ANTES das guardas de ENTRADA (CircuitBreaker, Safety, Equity).
+// KillSwitch e TradeGate continuam ACIMA de proposito: paragem de emergencia
+// e permissao do terminal bloqueiam TUDO, gestao incluida. RunTradePipeline()
+// e MarketPulseFastLane() continuam ABAIXO: sao ENTRADA e nao podem
+// contornar o freio diario.
+
+   // v1.2.306 (09/12/2026) - P1.3799 (ordem do dono, opcao D): a chamada a
+   // ManagePositions() vive agora ANTES do kill switch (bloco v1.2.306).
+
+//------------------------------------------------
 // Circuit Breaker
 //------------------------------------------------
 
@@ -2402,8 +3855,41 @@ void OnTick()
 
    if(!CCircuitBreaker::CanTrade())
      {
-      if(AllowBlockPrint())
-         Print("[TRADE BLOCK] CIRCUIT BREAKER | State=", CCircuitBreaker::GetStateString(), " | Reason=", CCircuitBreaker::GetTriggerReason());
+      // P1.3800 (v1.2.307): anuncio por ESTADO em vez de por relogio. A
+      // AllowBlockPrint() responde 1x/60 s sem olhar ao motivo, portanto o
+      // MESMO bloqueio voltava ao journal de minuto em minuto para sempre
+      // (medido: 2 linhas por minuto por grafico). Agora o motivo novo sai na
+      // hora e o repetido fica 1x/hora com o contador das leituras caladas.
+      static string   s_circMotivo    = "";
+      static datetime s_circHora      = 0;
+      static int      s_circAbfadadas = 0;
+
+      string circMotivo = CCircuitBreaker::GetStateString() + " | " + CCircuitBreaker::GetTriggerReason();
+
+      if(circMotivo != s_circMotivo)
+        {
+         s_circMotivo    = circMotivo;
+         s_circHora      = TimeCurrent();
+         s_circAbfadadas = 0;
+
+         Print("[TRADE BLOCK] CIRCUIT BREAKER | State=", CCircuitBreaker::GetStateString(),
+               " | Reason=", CCircuitBreaker::GetTriggerReason(),
+               " | primeiro anuncio deste estado | repeticoes seguintes so na mudanca de estado ou 1x/hora");
+        }
+      else if((TimeCurrent() - s_circHora) >= 3600)
+        {
+         s_circHora = TimeCurrent();
+
+         Print("[TRADE BLOCK] CIRCUIT BREAKER | State=", CCircuitBreaker::GetStateString(),
+               " | Reason=", CCircuitBreaker::GetTriggerReason(),
+               " | ainda bloqueado | leituras iguais abafadas=", IntegerToString(s_circAbfadadas),
+               " | proximo aviso em 1 hora ou quando o estado mudar");
+
+         s_circAbfadadas = 0;
+        }
+      else
+         s_circAbfadadas++;
+
       return;
      }
 
@@ -2544,7 +4030,9 @@ void OnTick()
 
    if(PipelineIsMaster())
      {
-      ManagePositions();
+      // v1.2.279: ManagePositions() corre ACIMA, antes das guardas de
+      // entrada (ver GESTAO DE POSICOES ABERTAS). Aqui ficam apenas as
+      // rotinas de leitura e a via rapida de ENTRADA.
 
       // RESUMO PARA O OPERADOR (v1.2.19): somente leitura. Condensa o estado
       // (master, posicoes, meta do dia, degrau da escada) em poucas linhas
@@ -2684,6 +4172,43 @@ bool DealClaimFirst(string prefix, ulong deal)
    return(false);
   }
 
+//+------------------------------------------------------------------+
+//| Mecanismo de saida de um deal de FECHO, numa palavra.              |
+//|                                                                  |
+//| p13854 (16/12/2026): o journal so dizia "TRADE CLOSED | ETHUSD |   |
+//| PROFIT=2.09". Sem R e sem QUEM fechou, ler o dia obrigava a        |
+//| reconstruir tudo pelo historico do terminal - e o log de entrada   |
+//| anunciava RR 7.14 enquanto a saida realizada valia 0.75R.          |
+//|                                                                  |
+//| DEAL_REASON e a fonte do servidor: SL/TP foram executados por ele   |
+//| e EXPERT e decisao do EA (escada em dinheiro, trava de lucro,       |
+//| break-even ou trailing). CLIENT/MOBILE/WEB = fecho do operador.     |
+//| Nao decide nada: so nomeia o que ja aconteceu.                     |
+//+------------------------------------------------------------------+
+string MotivoSaidaDeal(ulong deal)
+  {
+   if(deal == 0)
+      return("?");
+
+   ENUM_DEAL_REASON motivo = (ENUM_DEAL_REASON)HistoryDealGetInteger(deal, DEAL_REASON);
+
+   switch(motivo)
+     {
+      case DEAL_REASON_SL:       return("SL");
+      case DEAL_REASON_TP:       return("TP");
+      case DEAL_REASON_SO:       return("STOPOUT");
+      case DEAL_REASON_EXPERT:   return("EA");
+      case DEAL_REASON_CLIENT:   return("MANUAL");
+      case DEAL_REASON_MOBILE:   return("MANUAL");
+      case DEAL_REASON_WEB:      return("MANUAL");
+      case DEAL_REASON_ROLLOVER: return("ROLLOVER");
+      case DEAL_REASON_VMARGIN:  return("VMARGIN");
+      case DEAL_REASON_SPLIT:    return("SPLIT");
+     }
+
+   return("OUTRO");
+  }
+
 void OnTradeTransaction(
    const MqlTradeTransaction &trans,
    const MqlTradeRequest &request,
@@ -2708,6 +4233,11 @@ void OnTradeTransaction(
 //------------------------------------------------
 // v1.2.2 - FILTRO MAGIC + DEDUP INTER-INSTANCIA
 //------------------------------------------------
+
+   // v1.2.341 (17/12/2026) - R1b: carimba o risco com que a posicao nasceu
+   // (distancia entrada->SL de entrada, convertida em USD pela ficha). E o
+   // denominador que faltava para o [EDGE] publicar EP em R em vez de A_MEDIR.
+   EdgeStampFromDeal(deal);
 
    long dealMagic = HistoryDealGetInteger(deal, DEAL_MAGIC);
 
@@ -2764,6 +4294,13 @@ void OnTradeTransaction(
          deal,
          DEAL_SYMBOL
       );
+
+   // P1.3831: AIScore/AIConfidence deixam de ser o zero fixo que estava
+   // declarado na linha 1928 e passam a vir da pontuacao PUBLICADA na
+   // abertura desta posicao (PublicarPontuacaoIA/LerPontuacaoIA em
+   // Core\ExecutionEngine.mqh). Sem chave publicada o valor e 0.0000 e
+   // nao ha nada a inventar.
+   LerPontuacaoIA(symbol, AIScore, AIConfidence);
 
    double profit =
       HistoryDealGetDouble(
@@ -2851,9 +4388,9 @@ void OnTradeTransaction(
             symbol,
             positionId,
             HistoryDealGetDouble(deal, DEAL_PRICE),
-            GetATR(symbol),
-            GetADX(symbol),
             GetRSI(symbol),
+            GetADX(symbol),
+            GetATR(symbol),
             0.0,
             spread,
             IsTradingSession() ? "OPEN" : "CLOSED",
@@ -2942,6 +4479,10 @@ void OnTradeTransaction(
 
       HistoryDealSelect(deal);   // RiscoDaPosicao troca a selecao de historico
 
+      // p13854: o motivo tem de ser lido AQUI. Mais abaixo o TradeLogger
+      // faz HistorySelectByPosition e a seleccao muda outra vez.
+      string motivoSaida = MotivoSaidaDeal(deal);
+
       // v1.2.10: alimenta o aprendizado persistente com o resultado real
       AILearningRecordDeal(deal, symbol, profit);
 
@@ -3014,6 +4555,18 @@ void OnTradeTransaction(
       // Log
       //------------------------------------------------
 
+      //------------------------------------------------
+      // p13854 (16/12/2026) - R POR MECANISMO DE SAIDA
+      //------------------------------------------------
+      // MEDIDO em 16/12/2026: o fecho publicava apenas o lucro em USD.
+      // Sem o risco em dinheiro (1R) e sem QUEM fechou, a unica leitura
+      // possivel do dia era "acertou 4 de 7" - e o 1R real, que e o que
+      // decide se a estrategia tem margem, ficava invisivel.
+      // riscoPos vem de RiscoDaPosicao (SL do deal de ENTRADA) e vale 0.0
+      // nas posicoes que nasceram sem stop: nesse caso imprime NA em vez
+      // de 0.00, para nao inventar um R que nao existe.
+      // Nao decide nada, nao altera SL/TP, lote, alvo nem ordem: so escreve.
+
       Print(
          "TRADE CLOSED | ",
          symbol,
@@ -3021,7 +4574,16 @@ void OnTradeTransaction(
          DoubleToString(
             profit,
             2
-         )
+         ),
+         " | RISCO_USD=",
+         DoubleToString(
+            riscoPos,
+            2
+         ),
+         " | R=",
+         (riscoPos > 0.0) ? DoubleToString(rMultiplo, 2) : "NA",
+         " | SAIDA=",
+         motivoSaida
       );
 
       //------------------------------------------------
@@ -3114,19 +4676,36 @@ void OnTradeTransaction(
          //------------------------------------------------
          // v1.2.116 - TRADELOGGER SQLITE: grava em banco estruturado
          //------------------------------------------------
-#ifdef XAI_USE_TRADELOG_SQLITE
-          // P2.11: DESLIGADO por omissao (Database.mqh em falta). O registo
-          // em CSV acima e o caminho que sempre funcionou e nao muda.
-         if(TradeLoggerSQLiteInit())
+         // P1.3823: sem portao de compilacao. A gravacao passa a depender do
+         // input EnableDatabase, que e' o interruptor que o dono ja' tem (true
+         // nos dois graficos), e o caminho vem do input DatabasePath, que
+         // existia desde sempre e nunca era lido. O valor por omissao do input
+         // ("XAU_AI_PRO.db") ja' e' relativo a MQL5\Files, que e' a unica
+         // forma que a API nativa aceita.
+         // P1.3824: o caminho e' calculado UMA vez, antes do if, porque as tres
+         // saidas do bloco passam a nomea-lo.
+         string histPath = (DatabasePath == "" ? (string)"XAU_AI_PRO.db" : DatabasePath);
+         if(EnableDatabase && TradeLoggerSQLiteInit(histPath))
            {
             STradeRecord rec;
             rec.ticket    = deal;
             rec.magic     = HistoryDealGetInteger(deal, DEAL_MAGIC);
             rec.origin    = "EA";
-            rec.time      = TimeCurrent();
+            // P1.3825: a hora da linha era a da ESCRITA, nao a do negocio.
+            // DEAL_TIME e' o instante do proprio deal - a mesma classe de
+            // defeito que o P1.3823 corrigiu em rec.sl/rec.tp: o campo existe,
+            // o INSERT liga-o, e o preenchimento nao vinha da origem.
+            rec.time      = (datetime)HistoryDealGetInteger(deal, DEAL_TIME);
             rec.symbol    = symbol;
             rec.type      = posIsBuy ? (long)POSITION_TYPE_BUY : (long)POSITION_TYPE_SELL;   // P2.10: cast explicito (STradeRecord::type e long)
             rec.volume    = volume;
+            // P1.3823: SL e TP iam a ZERO. A struct tem os dois campos e o
+            // INSERT liga-os, mas este preenchimento nunca os escrevia, logo
+            // a linha de historico dizia sem stop e sem alvo numa operacao
+            // que teve os dois. Os valores sao os do proprio deal, os mesmos
+            // que a coluna details ja' publicava.
+            rec.sl        = HistoryDealGetDouble(deal, DEAL_SL);
+            rec.tp        = HistoryDealGetDouble(deal, DEAL_TP);
             rec.price_open= posOpen;
             rec.price_close= closeFill;
             rec.profit    = profit;
@@ -3137,13 +4716,39 @@ void OnTradeTransaction(
                AIScore
             );
 
+            // P1.3824: as TRES saidas falam. O caminho bom era mudo e o
+            // InsertTrade devolvia false sem imprimir quando a base nao estava
+            // ligada, logo a unica prova de gravacao era a AUSENCIA de erro.
+            // Se o InsertTrade falhar aqui, o motivo real ja' foi impresso
+            // pelo modulo (PREPARE, BIND ou STEP), porque Init devolveu true.
             if(!TradeLoggerSQLiteLog(rec))
               {
-               Print("[SQLITE] Erro ao gravar trade: ", GetLastError());
+               Print("[SQLITE] historico RECUSADO | ticket=", IntegerToString((long)rec.ticket),
+                     " | simbolo=", rec.symbol,
+                     " | lucro=", DoubleToString(rec.profit, 2),
+                     " | base=MQL5\\Files\\", histPath,
+                     " | detalhe=ver a linha [SQLITE] acima");
+              }
+            else
+              {
+               Print("[SQLITE] historico gravado | ticket=", IntegerToString((long)rec.ticket),
+                     " | simbolo=", rec.symbol,
+                     " | lucro=", DoubleToString(rec.profit, 2),
+                     " | base=MQL5\\Files\\", histPath);
               }
             TradeLoggerSQLiteShutdown();
            }
-#endif   // XAI_USE_TRADELOG_SQLITE
+         else if(EnableDatabase)
+           {
+            // P1.3824: chegou aqui com o interruptor LIGADO e a base FECHADA.
+            // Isso e' falta, nao e' escolha. O Connect ja' imprimiu o motivo.
+            Print("[SQLITE] historico NAO gravado neste trade | motivo=base nao abriu | ticket=",
+                  IntegerToString((long)deal),
+                  " | simbolo=", symbol,
+                  " | lucro=", DoubleToString(profit, 2),
+                  " | base=MQL5\\Files\\", histPath,
+                  " | detalhe=ver a linha [SQLITE] Falha ao abrir banco acima");
+           }
         }
 
       //------------------------------------------------
@@ -3605,18 +5210,24 @@ void OnTimer()
             string retratoSaude = HealthMonitorSummary() + "\n" +
                                   (EnableAuditLog ? AuditLogSummary() : "AuditLog OFF") + "\n" +
                                   ADXMetricsSummary() + " | block=" + IntegerToString(g_adxBlockCount);
-            Print("[HEALTH] ", healthState, " | ", JournalOneLine(retratoSaude));
+            Print(JournalFit("[HEALTH] " + healthState + " | " + JournalOneLine(retratoSaude)));
            }
          else
            {
             // P1.73: o resumo de hora sai 1x por CONTA (eram 16/hora iguais).
             // Mudanca de estado continua a sair na hora, sem filtro.
             if(AccountLogGatePodeImprimir("health", 3600))
-               Print("[HEALTH] ", healthState,
+              {
+               // P1.3787: 0 checagens nao e um veredicto de saude.
+               string estadoSaudeHonesto = ((long)g_healthCheckCount <= 0
+                                            ? "SEM CHECAGEM AINDA"
+                                            : healthState);
+               Print("[HEALTH] ", estadoSaudeHonesto,
                      " | uptime=", IntegerToString(HealthGetUptimeSeconds()), "s",
                      " | checks=", IntegerToString((long)g_healthCheckCount),
                      " | sem tick=", IntegerToString(HealthGetSecondsSinceTick()), "s",
                      " | resumo completo 1x/hora");
+              }
            }
         }
      }
@@ -3769,6 +5380,11 @@ void OnTimer()
    // estado, sai em 60 s. O diagnostico nao foi removido, foi tornado raro.
    static datetime lastSystemStatusLog = 0;
    static string   lastSystemStatusState = "";
+   // P1.3797 (v1.2.304): o veredicto medido (pode/bloqueado) passa a fazer
+   // parte do criterio de "mudou". Sem isto, quando o operador religa o
+   // "Permitir negociacao algoritmica", o retrato so mostrava a diferenca ao
+   // fim do intervalo (4 h com tudo OK).
+   static string   lastSystemStatusVeredicto = "";
    // P1.3733 (v1.2.265+): este retrato sai por INTERVALO medido desde a
    // ultima impressao. Medido em TimeCurrent() o intervalo nunca vence com
    // o servidor parado, e o "[STATUS] HEALTHY | ... Positions: N" que o
@@ -3779,7 +5395,46 @@ void OnTimer()
 
    string diagHealthState = HealthGetStateString();
    bool   diagCircuitOk   = CCircuitBreaker::CanTrade();
-   bool   diagChanged     = (lastSystemStatusState != "" && diagHealthState != lastSystemStatusState);
+
+   // P1.3797 (v1.2.304): a primeira palavra deste retrato era "HEALTHY" do
+   // monitor de saude, e a linha continuava a sair com o PROGRAMA sem
+   // permissao de negociar. MEDIDO 09/12/2026, 17:29-18:03, no journal do
+   // expert dos dois graficos: "[STATUS] HEALTHY | [PERM] MQL_TRADE_ALLOWED=0
+   // | ..." de 60 em 60 s, com o bit do programa a 0. "HEALTHY" era verdade
+   // sobre o monitor e nao sobre a capacidade de negociar: a linha nao
+   // nomeava um unico motivo de bloqueio.
+   // Passa a haver um veredicto MEDIDO, na ordem em que o terminal aplica os
+   // portoes, e a saude e o circuito passam a campos rotulados em vez de
+   // emprestarem o sentido a linha. O kill switch e o getter que ja existe
+   // (CKillSwitch::Ativo(), com sonda em cache de 3 s), por isso nao ha
+   // leitura extra de disco por causa desta linha.
+   // Isto e leitura de estado: nao altera filtro, entrada, saida, lote,
+   // spread, alvo, precificacao nem qualquer parametro de risco.
+   int diagPermPrograma = (int)MQLInfoInteger(MQL_TRADE_ALLOWED);
+   int diagPermTerminal = (int)TerminalInfoInteger(TERMINAL_TRADE_ALLOWED);
+   int diagPermConta    = (int)AccountInfoInteger(ACCOUNT_TRADE_ALLOWED);
+   int diagPermExpert   = (int)AccountInfoInteger(ACCOUNT_TRADE_EXPERT);
+   int diagConectado    = (int)TerminalInfoInteger(TERMINAL_CONNECTED);
+   bool diagKillSwitch  = CKillSwitch::Ativo();
+
+   string diagVeredicto = "PODE NEGOCIAR";
+   if(diagConectado != 1)
+      diagVeredicto = "BLOQUEADO: sem ligacao ao servidor (TERMINAL_CONNECTED=0)";
+   else if(diagPermTerminal != 1)
+      diagVeredicto = "BLOQUEADO: negociacao desligada no terminal (TERMINAL_TRADE_ALLOWED=0)";
+   else if(diagPermConta != 1)
+      diagVeredicto = "BLOQUEADO: conta sem permissao de negociar (ACCOUNT_TRADE_ALLOWED=0)";
+   else if(diagPermExpert != 1)
+      diagVeredicto = "BLOQUEADO: conta sem permissao para experts (ACCOUNT_TRADE_EXPERT=0)";
+   else if(diagPermPrograma != 1)
+      diagVeredicto = "BLOQUEADO: este grafico sem permissao do programa (MQL_TRADE_ALLOWED=0; bit por grafico, F7 > Comum)";
+   else if(diagKillSwitch)
+      diagVeredicto = "BLOQUEADO: kill switch armado (entradas bloqueadas ate reiniciar o EA)";
+   else if(!diagCircuitOk)
+      diagVeredicto = "BLOQUEADO: circuito aberto (motivo nas linhas [CIRCUIT])";
+
+   bool   diagChanged     = ((lastSystemStatusState != "" && diagHealthState != lastSystemStatusState) ||
+                             (lastSystemStatusVeredicto != "" && diagVeredicto != lastSystemStatusVeredicto));
 
    // v1.2.31: tres niveis, porque a v1.2.30 usava 60 s para QUALQUER estado
    // diferente de HEALTHY. Com 16 graficos multi-ativo, a maioria dos simbolos
@@ -3787,17 +5442,32 @@ void OnTimer()
    // virava o proprio ruido. Circuito ABERTO e o unico caso que bloqueia ordem
    // e merece 60 s; saude degradada com sessao aberta fica em 15 min; o resto
    // em 4 h.
-   int    diagLogSec      = (!diagCircuitOk ? 60
-                             : (diagHealthState != "HEALTHY" ? 900 : 14400));
+   // P1.3798 (v1.2.305): MEDIDO 09/12/2026, janela 18:08:04-20:02:05 (build
+   // v1.2.304, 1 155 linhas de XAU_AI_PRO no journal): este retrato gastou
+   // 204 [STATUS] + 189 [STATUS+] + 189 [STATUS++] = 582 linhas, METADE do
+   // journal da janela, a repetir um estado BLOQUEADO que nao mudava (kill
+   // switch armado desde as 18:09). O unico bloqueio que muda sozinho e o
+   // circuito, e mesmo esse ja e anunciado por transicao nas linhas
+   // [CIRCUIT]; os bloqueios persistentes (kill switch, permissao) so mudam
+   // por accao humana e para esses 60 s eram re-anuncio puro.
+   // Cadencia: mudou -> imediato (diagChanged); circuito aberto -> 300 s;
+   // qualquer outro bloqueio ou saude degradada -> 900 s; tudo OK -> 4 h.
+   int    diagLogSec      = 14400;
+   if(diagVeredicto != "PODE NEGOCIAR")
+      diagLogSec = 900;
+   if(!diagCircuitOk)
+      diagLogSec = 300;
+   if(diagHealthState != "HEALTHY" && diagLogSec > 900)
+      diagLogSec = 900;
 
    if(EnableVerboseDebug && !MQLInfoInteger(MQL_TESTER) &&
       (diagChanged ||
-       (!diagCircuitOk && (agoraSystemStatus - lastSystemStatusLog) >= 60) ||
        (lastSystemStatusLog == 0 && LogSessaoPodeImprimir("status_retrato")) ||
        ((agoraSystemStatus - lastSystemStatusLog) >= diagLogSec && LogSessaoPodeImprimir("status_retrato"))))
      {
       lastSystemStatusLog = agoraSystemStatus;
       lastSystemStatusState = diagHealthState;
+      lastSystemStatusVeredicto = diagVeredicto;
       // v1.2.81 (02/11/2026) - P1.68: este retrato saia em 14 linhas e foi
       // medido 586 vezes no Logs de hoje. Os valores sao os mesmos; o que
       // muda e que passam a caber numa linha, com o tag [STATUS].
@@ -3814,14 +5484,49 @@ void OnTimer()
       // seja verificavel simbolo a simbolo sem depender do heartbeat.
       // Isto e leitura de estado: nao altera filtro, entrada, saida, lote,
       // spread, alvo, precificacao nem qualquer parametro de risco.
+      // v1.2.345 (19/12/2026) - R12: A IDADE DA IA PASSA A VIR TAMBEM DA CACHE.
+      // MEDIDO em 19/12/2026 02:57, conta demo 1302510369, BTCUSD M15, build
+      // v1.2.344, com o gateway VIVO ([AI] GATEWAY ... disponivel=true e
+      // [AI] PYTHON ... CONF=41.90% no mesmo segundo): o [STATUS++] publicou
+      // "[AI] BTCUSD | idade=-1s | limite=900s | estado=SEM_DADO | modelo=sem_modelo"
+      // enquanto o [RESUMO] da MESMA instancia publicava "IA(BTCUSD)=SELL 41.9%
+      // (ha 0s)". Duas leituras do mesmo dado, uma delas a afirmar ausencia.
+      // Causa: AI_AgeSeconds fica em -1 depois de a previsao ser consumida no
+      // ciclo, mas a cache por simbolo conserva o carimbo - e essa cache e a
+      // fonte que o [RESUMO] usa. Agora, quando a leitura directa nao tem idade,
+      // o [STATUS] cai na cache do PROPRIO simbolo e diz de onde veio
+      // (fonte=cache); se nem a cache tiver carimbo, publica IDADE_NAO_MEDIDA em
+      // vez de SEM_DADO, que se lia como "a IA nao existe" quando o que faltava
+      // era a MEDICAO. SO LEITURA DE ESTADO: nenhuma decisao, limiar, lote, SL,
+      // TP, RR ou regra de entrada muda.
+      double idadeIA=AI_AgeSeconds;
+      string fonteIdadeIA="leitura";
+
+      if(idadeIA < 0.0)
+        {
+         string sCacheIA=""; double cCacheIA=0.0; datetime wCacheIA=0;
+
+         if(AIStateForSymbol(NormalizeAISymbol(_Symbol), sCacheIA, cCacheIA, wCacheIA) &&
+            wCacheIA > 0)
+           {
+            long idadeCache=(long)AIClockRelogio()-(long)wCacheIA;
+            if(idadeCache < 0)
+               idadeCache=0;
+
+            idadeIA=(double)idadeCache;
+            fonteIdadeIA="cache";
+           }
+        }
+
       string retratoAI =
-         StringFormat("[AI] %s | idade=%ds | limite=%ds | estado=%s | modelo=%s",
+         StringFormat("[AI] %s | idade=%ds | limite=%ds | estado=%s | modelo=%s | fonte=%s",
                       _Symbol,
-                      (int)AI_AgeSeconds,
+                      (int)idadeIA,
                       MaxPredictionAgeSec,
                       (AI_IsStale ? "VENCIDA"
-                                  : (AI_AgeSeconds < 0.0 ? "SEM_DADO" : "OK")),
-                      (AI_ModelVersion == "" ? "sem_modelo" : AI_ModelVersion));
+                                  : (idadeIA < 0.0 ? "IDADE_NAO_MEDIDA" : "OK")),
+                      (AI_ModelVersion == "" ? "sem_modelo" : AI_ModelVersion),
+                      fonteIdadeIA);
       // v1.2.110 (03/11/2026) - P1.98: o bit de permissao do PROGRAMA e POR
       // GRAFICO (MQL_TRADE_ALLOWED), nao do terminal nem do .ex5. A auditoria de
       // 03/11 mostrou o grafico XAUUSD com este bit a 0 enquanto outro grafico
@@ -3831,17 +5536,21 @@ void OnTimer()
       // instancia, para que a permissao seja verificavel no jornal por grafico.
       // Isto e leitura de estado: nao altera filtro, entrada, saida, lote,
       // spread, alvo, precificacao nem qualquer parametro de risco.
-      string retratoPerm =
-         StringFormat("[PERM] MQL_TRADE_ALLOWED=%d | TERMINAL_TRADE_ALLOWED=%d | ACCOUNT_TRADE_ALLOWED=%d | ACCOUNT_TRADE_EXPERT=%d | TERMINAL_CONNECTED=%d",
-                      (int)MQLInfoInteger(MQL_TRADE_ALLOWED),
-                      (int)TerminalInfoInteger(TERMINAL_TRADE_ALLOWED),
-                      (int)AccountInfoInteger(ACCOUNT_TRADE_ALLOWED),
-                      (int)AccountInfoInteger(ACCOUNT_TRADE_EXPERT),
-                      (int)TerminalInfoInteger(TERMINAL_CONNECTED));
-      string retratoStatus = "[STATUS] " + diagHealthState + " | " + retratoPerm + " | " +
-                             retratoRecovery + "\n" + retratoExecucao + "\n" +
-                             retratoSeguranca + "\n" + retratoAI;
-      Print(JournalOneLine(retratoStatus));
+      // P1.3797 (v1.2.304): quatro seccoes numa so linha nao cabiam no
+      // limite de 511 caracteres e o corte comia o fim - o journal mostrava
+      // "... | Last Q ... [CORTADO]" e as ultimas seccoes desapareciam sem
+      // que a linha o dissesse. Passa a 3 linhas com tag propria, cada uma
+      // passada pelo JournalFit, para que nenhuma seccao se perca no corte.
+      string retratoStatus =
+         StringFormat("[STATUS] veredicto=%s | saude=%s | circuito=%s | [PERM] MQL_TRADE_ALLOWED=%d | TERMINAL_TRADE_ALLOWED=%d | ACCOUNT_TRADE_ALLOWED=%d | ACCOUNT_TRADE_EXPERT=%d | TERMINAL_CONNECTED=%d | kill_switch=%s",
+                      diagVeredicto, diagHealthState, (diagCircuitOk ? "FECHADO" : "ABERTO"),
+                      diagPermPrograma, diagPermTerminal, diagPermConta, diagPermExpert, diagConectado,
+                      (diagKillSwitch ? "ARMADO" : "LIVRE"));
+      Print(JournalFit(JournalOneLine(retratoStatus)));
+      string retratoExecucaoLinha = "[STATUS+] " + retratoRecovery + " | " + retratoExecucao;
+      Print(JournalFit(JournalOneLine(retratoExecucaoLinha)));
+      string retratoSegurancaLinha = "[STATUS++] " + retratoSeguranca + " | " + retratoAI;
+      Print(JournalFit(JournalOneLine(retratoSegurancaLinha)));
      }
   }
 
@@ -4041,7 +5750,7 @@ void OnDeinit(
    if(stopLogPermitido)
       Print("[STOP] ", _Symbol, " | motivo=", reason,
             " | equity=", DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2),
-            " | estado, resumo e relatorios gravados");
+            " | gravacao de estado/resumo/relatorios NAO verificada por esta linha");
 
    // v1.2.95 (02/11/2026) - P1.83: flush + close do logger de ficheiro que
    // o OnInit passou a abrir. Sem isto, o handle morria com a instancia e as
@@ -4050,3 +5759,6 @@ void OnDeinit(
   }
 
 //+------------------------------------------------------------------+
+
+
+

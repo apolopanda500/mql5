@@ -105,6 +105,63 @@ double MarketVolatilityPercent(string symbol="")
 // leitura continua a recusar (MarketVolatilityPercent devolve -1).
 //==================================================
 
+//==================================================
+// v1.2.261 (02/12/2026) - P1.3690: "SEM LEITURA" NAO E VETO DE MERCADO
+//
+// MEDIDO no journal do expert das 13:09-14:45 de 02/12/2026 (build v1.2.260,
+// 12 graficos M5, conta MetaQuotes-Demo): cada reload abria a sessao com
+//   [VALIDATION] BLOCK | VOLATILITY/REGIME | <par> | ATR%=-1.00
+// e -1.00 nao e volatilidade: e o sentinela de "sem leitura" de
+// MarketVolatilityPercent, devolvido quando GetATR entrega 0.0. A causa
+// medida e aquecimento - o handle do ATR nasce e e lido no mesmo ciclo, e o
+// MT5 calcula de forma assincrona -, portanto as primeiras decisoes de cada
+// instancia caiam no ramo fail-closed de IsGoodMarket e apareciam no journal
+// como veto de regime, mandando o operador olhar para o mercado em vez do
+// terminal.
+// Esta funcao devolve true enquanto o simbolo esta dentro da janela de
+// aquecimento contada a partir da PRIMEIRA vez que foi visto. Fora dela o
+// comportamento volta a ser o de sempre (fail-closed): um simbolo que nunca
+// leia ATR volta a bloquear. E um adiamento com prazo, nao um fail-open.
+// Nenhum limite, lote, alvo, stop, spread, preco ou parametro de risco muda.
+//==================================================
+#define ATR_AQUEC_MAX_SIMBOLOS 64
+#define ATR_AQUEC_JANELA_SEC   180
+
+bool ATRSemLeituraEmAquecimento(string symbol, int janelaSec = ATR_AQUEC_JANELA_SEC)
+  {
+   if(symbol == "")
+      symbol = _Symbol;
+
+   static string   s_simbolo[ATR_AQUEC_MAX_SIMBOLOS];
+   static datetime s_primeira[ATR_AQUEC_MAX_SIMBOLOS];
+   static int      s_total = 0;
+
+   datetime agora = TimeCurrent();
+
+   for(int i = 0; i < s_total; i++)
+     {
+      if(s_simbolo[i] != symbol)
+         continue;
+
+      if(s_primeira[i] <= 0)
+         s_primeira[i] = agora;
+
+      long decorrido = (long)agora - (long)s_primeira[i];
+
+      return(decorrido <= (long)janelaSec);
+     }
+
+   // Sem vaga na tabela: nao ha como provar aquecimento -> fail-closed.
+   if(s_total >= ATR_AQUEC_MAX_SIMBOLOS)
+      return(false);
+
+   s_simbolo[s_total]  = symbol;
+   s_primeira[s_total] = agora;
+   s_total++;
+
+   return(true);
+  }
+
 bool IsHealthyVolatility(string symbol="", double minPct=-1.0, double maxPct=-1.0)
 {
    if(symbol=="")

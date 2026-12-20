@@ -265,6 +265,20 @@ double GrowthViableTargetUsd(string symbol, double lot)
    if(!EnableGrowthPolicy)
       return(alvo);
 
+   // v1.2.280 (07/12/2026) - REGRA DO DONO (06/12): o ALVO da entrada nasce
+   // ja em GrowthLockProfitExtendUsd (4.00 USD) quando a trava de lucro a
+   // 2.00 USD esta activa. Sem isto a sequencia pedida pelo dono era
+   // perdida pelo TP do servidor.
+   // MEDIDO em 07/12/2026 nos tres trades do EA (conta real 391773676): TP
+   // nascidos a 1.01, 2.07 e 2.035 USD (#270636199, #270632195, #270638982).
+   // Com TP em 1.01 USD o lucro nunca chega aos 2.00 e a trava nunca arma;
+   // com TP em 2.035 USD o servidor fecha ao preco do TP antes de a escada
+   // reescrever o alvo para 4.00. O stop a +0.50 acima da entrada e o
+   // alargamento para 4.00 passam a ser GARANTIDOS por construcao.
+   if(GrowthLockProfitEnabled && GrowthLockProfitTriggerUsd > 0.0 &&
+      GrowthLockProfitExtendUsd > alvo)
+      alvo = GrowthLockProfitExtendUsd;
+
    double minimo = GrowthMinViableTargetUsd(symbol, lot);
 
    if(minimo > alvo)

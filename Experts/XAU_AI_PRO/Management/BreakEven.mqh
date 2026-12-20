@@ -217,7 +217,12 @@ ulong ticket = PositionGetTicket(i);
 
   ResetLastError();
 
-  if(!trade.PositionModify(symbol, newSL, currentTP))
+  // P1.3814 (build 11/12/2026): a posicao alvo ja esta identificada por ticket
+  // nesta funcao; o pedido vai por ticket. Por simbolo, PositionSelect(symbol)
+  // corre no instante do pedido e, se a posicao fechou nesse tick, o campo
+  // position vai a 0 e o servidor recusa com "failed modify #0 ... [Position
+  // doesn't exist]" - a assinatura medida em 10/12 e 11/12 no trailing.
+  if(!trade.PositionModify(ticket, newSL, currentTP))
   {
      PrintFormat(
         "[BREAK EVEN] Falha #%I64u | %s | SL %.5f | Erro %d",

@@ -218,10 +218,34 @@ void CheckMoneyLadder()
 
    if(EnableGrowthPolicy && DiagGateAllow(_Symbol, "GROWTH_TIER",
          GrowthTierName(GrowthTier()) + "|" + DoubleToString(alvoUsdBase, 2), 3600))
-      PrintFormat("[GROWTH] degrau=%s | saldo=%.2f | alvo=%.2f USD | tecto lote=%.3f | alvo minimo viavel(%.3f lote)=%.2f USD",
-                  GrowthTierName(GrowthTier()), GrowthBalance(), alvoUsdBase,
-                  GrowthLotCeiling(_Symbol), GrowthLotCeiling(_Symbol),
-                  GrowthMinViableTargetUsd(_Symbol, GrowthLotCeiling(_Symbol)));
+   {
+      // v1.2.323 (12/12/2026) - P1.3820: O TECTO DE LOTE IMPRIMIA 0.000 QUANDO
+      // NAO HAVIA TECTO NENHUM. MEDIDO no journal do expert em 12/12/2026
+      // 19:05:29 (BTCUSD e ETHUSD M15, build v1.2.322): "[GROWTH]
+      // degrau=GRANDE | saldo=12497.49 | alvo=5.50 USD | tecto lote=0.000 |
+      // alvo minimo viavel(0.000 lote)=0.00 USD". Lido como numero, 0.000 diz
+      // "nenhum lote permitido", que e' o oposto do que o codigo faz:
+      // GrowthLotCeiling() devolve 0.0 de proposito quando o degrau NAO tem
+      // tecto (o degrau GRANDE nao usa GrowthSmall/MediumLotTarget) e
+      // Core/ExecutionEngine.mqh clampa o lote apenas quando tetoDegrau > 0.0.
+      // A coluna "alvo minimo viavel" tambem saia sempre 0.00 sem tecto, porque
+      // GrowthMinViableTargetUsd recebia lote 0.
+      // CORRECAO: com tecto, a linha fica igual ao que era; sem tecto, publica
+      // "tecto lote=SEM TECTO" e cala a coluna que nao descreve nada. Nenhum
+      // lote, alvo, stop, spread, preco, RR, confianca de IA, regra de entrada
+      // ou de saida, ou parametro de risco foi alterado.
+      double tectoDegrauLog = GrowthLotCeiling(_Symbol);
+
+      if(tectoDegrauLog > 0.0)
+         PrintFormat("[GROWTH] degrau=%s | saldo=%.2f | alvo=%.2f USD | tecto lote=%.3f | alvo minimo viavel(%.3f lote)=%.2f USD",
+                     GrowthTierName(GrowthTier()), GrowthBalance(), alvoUsdBase,
+                     tectoDegrauLog, tectoDegrauLog,
+                     GrowthMinViableTargetUsd(_Symbol, tectoDegrauLog));
+      else
+         PrintFormat("[GROWTH] degrau=%s | saldo=%.2f | alvo=%.2f USD | tecto lote=SEM TECTO (o degrau %s nao limita lote)",
+                     GrowthTierName(GrowthTier()), GrowthBalance(), alvoUsdBase,
+                     GrowthTierName(GrowthTier()));
+   }
 
    //--------------------------------------------------
    // v1.2.222 (23/11/2026) - D-224: O DEGRAU DE BANCA GOVERNA O STOP

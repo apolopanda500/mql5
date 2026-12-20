@@ -1,12 +1,15 @@
-// XAU_AI_PRO v1.2.52
+﻿// XAU_AI_PRO v1.2.52
 #ifndef EXECUTIONENGINE_MQH
 #define EXECUTIONENGINE_MQH
 
 #include "../Core/Config.mqh"
+#include "../Core/EdgeGate.mqh"      // v1.2.340 (R2): portao de expectancia medida
+#include "../Core/EdgeStamp.mqh"     // v1.2.341 (R1b): risco carimbado na entrada
 #include "../Core/StateMachine.mqh"   // v1.4.0 (Etapa 4): StateSet/STATE_*
 #include "../Core/OrderManager.mqh"
 #include "../Core/RiskEngine.mqh"
 #include "../Core/RiskCenter.mqh"       // ETAPA 15.5: gate unificado de risco
+#include "../Core/KillSwitch.mqh"         // v1.2.297 (P1.3790): interruptor na ENTRADA
 #include "../Core/PositionManager.mqh"
 #include "../Core/TradeController.mqh"
 #include "../Core/SymbolValidator.mqh"
@@ -23,6 +26,61 @@
 #include "../Indicators/MarketPulse.mqh"     // VOLUME + VELOCIDADE (29/10/2026)
 #include "../Enterprise/Telemetry.mqh"   // ETAPA 15.6.3: contadores reais
 #include "../Monitoring/EventEmitter.mqh" // ETAPA 15.6.1/15.6.2: event stream (canonico)
+
+//==================================================
+// PONTUACAO DA IA LIGADA AO TRADE (P1.3831, 12/12/2026)
+//==================================================
+// MEDIDO em 12/12/2026 na conta demo 1302510369 (XMGlobal-MT5 6), build
+// v1.2.327: as tres linhas de MQL5\Files\XAU_AI_PRO.db diziam
+// "AIScore=0.0000" em operacoes que o proprio EA autorizou com
+// AIAuthorityMinScore=70.0 e com [SCORE] TOTAL_0_100=85.96 no mesmo ciclo.
+// A causa nao era a IA: XAU_AI_PRO.mq5 declara AIScore/AIConfidence a 0.0
+// e NUNCA os escreve (2 declaracoes e 10 pontos de leitura, ZERO atribuicoes em todo
+// o projecto), enquanto o par VIVO AI_Score/AI_Confidence existe em
+// AI\AIConnector.mqh e e escrito em cada previsao. Os dois nomes existiam,
+// os consumidores estavam ligados, e o preenchimento nao vinha da origem -
+// a mesma familia do P1.3823 (rec.sl/rec.tp), do P1.3825 (rec.time) e do
+// P1.3826 (espera pela base).
+//
+// A ponte e feita na ENTRADA e lida no FECHO, de proposito: ler AI_Score no
+// fecho gravaria a leitura do instante da SAIDA, isto e, contaminaria a
+// amostra com informacao posterior ao trade. O numero que interessa a quem
+// avalia a IA e aquele que decidiu ESTA entrada.
+//
+// LIMITE DECLARADO: a chave e por SIMBOLO, logo duas posicoes abertas no
+// mesmo simbolo partilham o ULTIMO valor publicado. Uma posicao cuja
+// abertura aconteceu antes deste build, ou que foi aberta por outro
+// programa, le 0.0000 - e nesse caso o zero e a verdade, porque nao ha
+// pontuacao publicada para ela.
+#define XAI_AI_SENT_PREFIXO   "XAI_PRO_AISENT_"
+#define XAI_AI_CONF_PREFIXO   "XAI_PRO_AICONF_"
+
+void PublicarPontuacaoIA(const string symbol)
+{
+   if(symbol == "")
+      return;
+
+   GlobalVariableSet(XAI_AI_SENT_PREFIXO + symbol, AI_Score);
+   GlobalVariableSet(XAI_AI_CONF_PREFIXO + symbol, AI_Confidence);
+}
+
+void LerPontuacaoIA(const string symbol, double &score, double &conf)
+{
+   score = 0.0;
+   conf  = 0.0;
+
+   if(symbol == "")
+      return;
+
+   string chaveScore = XAI_AI_SENT_PREFIXO + symbol;
+   string chaveConf  = XAI_AI_CONF_PREFIXO + symbol;
+
+   if(GlobalVariableCheck(chaveScore))
+      score = GlobalVariableGet(chaveScore);
+
+   if(GlobalVariableCheck(chaveConf))
+      conf = GlobalVariableGet(chaveConf);
+}
 
 //==================================================
 // EXECUTION ENGINE
@@ -133,6 +191,49 @@ double StoplessRiskDistancePoints(string symbol)
       umR = piso;
 
    return(umR * mult);
+}
+
+//==================================================
+// LIMITE EFECTIVO DO VIGIA SEM STOP (P1.3851 - v1.2.334)
+//==================================================
+// O portao `SpreadVsEmergencyRMaxPct` comparava o spread com
+// `StoplessRiskDistancePoints()`, que e o 1R ANTES do tecto e ainda
+// multiplicado pelo multiplicador de emergencia. O VIGIA aplica outro
+// numero: `StoplessEmergencyDistance()` dividido por esse multiplicador
+// (o 1R base) e depois cortado pelo tecto de risco do lote final
+// (`StoplessCapPointsForVolume`). MEDIDO em 13/12/2026 (P1.3849/P1.3850):
+// 718 pts no portao, 478 pts anunciados, 282 pts aplicados - o spread de
+// 300 pts passou o portao por 59 pts de margem que nao existia.
+// Esta funcao devolve EXACTAMENTE o numero que o VIGIA aplica, para o
+// portao julgar a distancia que FECHA a posicao e nao a que a dimensiona.
+// Nao mexe em tecto, lote, alvo, SL nem no VIGIA: muda apenas o numero lido.
+double StoplessEffectiveLimitPoints(string symbol, double volume)
+{
+   if(symbol == "")
+      return(0.0);
+
+   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+
+   if(point <= 0.0 || volume <= 0.0)
+      return(0.0);
+
+   // Mesmo 1R do vigia: a distancia de emergencia SEM o multiplicador.
+   double base = StoplessRiskDistancePoints(symbol);
+
+   if(EnableStoplessEntry)
+   {
+      double mult = RealGuardStoplessEmergencyRMult();
+
+      if(mult > 1.0)
+         base /= mult;
+   }
+
+   double tecto = StoplessCapPointsForVolume(symbol, point, volume);
+
+   if(tecto > 0.0 && (base <= 0.0 || tecto < base))
+      return(tecto);
+
+   return(base);
 }
 
 // 1R usado pelo teto de risco: a distancia de emergencia quando a entrada
@@ -497,6 +598,9 @@ double CalculateDynamicLot(
 
 input double MinRewardRatio          = 0.55;  // piso de RR por operacao (era 0.0 = sem piso)
 input double EffectiveRiskWarnFactor = 1.5;
+// v1.2.269 (07/12/2026): 1R do vigia sem stop vs custo de entrar.
+// 0 = desliga. Ver a nota completa em ExecuteTrade (bloco SEM STOP).
+input double SpreadVsEmergencyRMaxPct = 50.0;  // spread maximo em % do stop do vigia sem stop
 
 bool ExecuteTrade(string symbol,int signal)
 {
@@ -505,6 +609,41 @@ bool ExecuteTrade(string symbol,int signal)
 
    if(signal==0)
       return false;
+
+   // v1.2.297 (09/12/2026) - P1.3790: O KILL SWITCH NAO GUARDAVA ESTE PONTO.
+   // O corte do interruptor estava so no OnTick (XAU_AI_PRO.mq5) e o CopilotHub
+   // chama ExecuteTrade() DIRECTAMENTE, fora do OnTick: com o interruptor armado
+   // (medido 09/12/2026 as 10:52: drawdown 28.42% >= 24.00%) uma ordem BUY/SELL
+   // remota PODIA abrir posicao. Este teste SO trava a ENTRADA - nunca abre
+   // exposicao nem mexe em lote, alvo, spread, preco ou SL; a gestao das
+   // posicoes ja abertas continua a correr no OnTick, porque esta guarda vive
+   // na entrada e nao na gestao.
+   if(CKillSwitch::Ativo())
+     {
+      if(DiagGateAllow(symbol, "KILLSWITCH", "ENTRADA_RECUSADA", 600))
+         Print("[RISK] KILL SWITCH ATIVO | ", symbol,
+               " | entrada recusada na origem | nenhuma ordem enviada",
+               " | a gestao das posicoes abertas continua");
+
+      EventTradeRejected(symbol, "kill switch ativo", "KILL_SWITCH_ACTIVE");
+      return false;
+     }
+
+   // v1.2.270 (07/12/2026) - OPERAR SO BTCUSD (decisao do dono).
+   // Aqui, e nao no scanner: e este o ponto por onde passam TODOS os
+   // caminhos que podem enviar ordem - scan interno, CopilotHub (BUY,
+   // SELL, AI_ENTRY) e qualquer grafico reaproveitado noutro simbolo.
+   // Ver TradeSymbolAllowlist em Core/Config.mqh.
+   if(!SymbolAllowedToTrade(symbol))
+   {
+      if(DiagGateAllow(symbol, "ALLOWLIST", "RECUSADO", 3600))
+         PrintFormat("[RISK] SIMBOLO FORA DA LISTA | %s | permitidos=%s | nenhuma ordem enviada",
+                     symbol, TradeSymbolAllowlist);
+
+      EventTradeRejected(symbol, "simbolo fora da lista de operacao",
+                         "SYMBOL_NOT_ALLOWED");
+      return false;
+   }
 
    //------------------------------------------------
    // CONTA REAL - NENHUMA ENTRADA NOVA (10/11/2026)
@@ -533,17 +672,47 @@ bool ExecuteTrade(string symbol,int signal)
 
    if(!CanTrade(symbol))
    {
-      Print("EXECUTION FAIL | CanTrade=false | symbol=",symbol);
-      Print("  - LastTradeTime=",LastTradeTime," | Now=",TimeCurrent());
-      EventTradeRejected(symbol, "cooldown entre trades", "CAN_TRADE=false");
+      // P1.3808 (v1.2.315): MEDIDO 09/12/2026 23:00 no ficheiro Data\forward_test_events.csv
+      // (45 685 198 bytes, 161 725 linhas): 103 250 TRADE_REJECTED, dos quais
+      // POSITION_LIMIT=20 516 a entrar a ~40 linhas/segundo e CAN_TRADE=false=528.
+      // O Print ja estava limitado a 1 por 300 s pelo DiagGateAllow, mas o
+      // EventTradeRejected ficava FORA do portao e escrevia no CSV em cada tick;
+      // como cada escrita toma o LOCK GLOBAL de eventos, o flood agravava a
+      // contencao entre as duas charts. O VETO nao muda (return false em cada
+      // tick, retry no tick seguinte); so a ESCRITA passa para dentro do portao,
+      // publicando quantas tentativas ficaram caladas desde a ultima linha.
+      static int s_cantradeSuppressed = 0;
+      if(DiagGateAllow(symbol, "CANTRADE_FALSE", "BLOQUEADO", 300))
+        {
+         Print("EXECUTION FAIL | CanTrade=false | symbol=",symbol,
+               " | tentativas recusadas desde a ultima linha=",s_cantradeSuppressed + 1);
+         Print("  - LastTradeTime=",LastTradeTime," | Now=",TimeCurrent());
+         EventTradeRejected(symbol, "cooldown entre trades", "CAN_TRADE=false");
+         s_cantradeSuppressed = 0;
+        }
+      else
+         s_cantradeSuppressed++;
       return false;
    }
 
    if(!CanOpenPosition(symbol,signal))
    {
-      Print("EXECUTION FAIL | CanOpenPosition=false | symbol=",symbol);
-      EventTradeRejected(symbol, "posicao aberta ou limite de posicoes",
-                         "POSITION_LIMIT");
+      // P1.3808 (v1.2.315): o veto mantem-se em cada tick; a ESCRITA (Print e
+      // evento) passa para dentro do DiagGateAllow, 1 linha por 300 s por
+      // simbolo, com o numero de tentativas recusadas desde a ultima linha.
+      // Este ramo era a maior fonte de ruido do CSV: 20 516 POSITION_LIMIT a
+      // ~40 por segundo com as duas vendas manuais do dono abertas no ETHUSD.
+      static int s_canopenSuppressed = 0;
+      if(DiagGateAllow(symbol, "CANOPEN_FALSE", "BLOQUEADO", 300))
+        {
+         Print("EXECUTION FAIL | CanOpenPosition=false | symbol=",symbol,
+               " | tentativas recusadas desde a ultima linha=",s_canopenSuppressed + 1);
+         EventTradeRejected(symbol, "posicao aberta ou limite de posicoes",
+                            "POSITION_LIMIT");
+         s_canopenSuppressed = 0;
+        }
+      else
+         s_canopenSuppressed++;
       return false;
    }
 
@@ -807,6 +976,7 @@ bool ExecuteTrade(string symbol,int signal)
       return false;
    }
 
+
    //==================================================
    // TETO DE RISCO REAL COM O LOTE FINAL (v1.2.27 - 30/10/2026)
    //==================================================
@@ -823,10 +993,96 @@ bool ExecuteTrade(string symbol,int signal)
    // stop. Toda ordem declara o proprio risco em USD ANTES do envio.
    double oneRDist = RiskDistancePointsForCap(symbol, slRefPts);
 
+   //------------------------------------------------
+   // P1.3848 (13/12/2026): A ENTRADA QUE NAO CABE NO PROPRIO TECTO
+   //------------------------------------------------
+   // MEDIDO no forward de 13/12/2026 (conta demo 1302510369, build v1.2.332,
+   // ETHUSD M15): 22 posicoes abertas entre 08:38 e 10:40, 22 derrotas,
+   // -32.13 USD, cada uma fechada pelo VIGIA em 1-8 s com a marca
+   // TECTO risco efectivo e limites EFECTIVOS de 162-202 pts contra um
+   // spread de 300 pts. A causa e' aritmetica, nao de mercado: o tecto
+   // (RiskCapPerTradeUsd = 3.00 USD) e' gasto PRIMEIRO pela reserva de saida
+   // (spread x 1.5) e so o resto sobra para a distancia. Com 0.49 lotes de
+   // ETHUSD a reserva vale 2.21 USD dos 3.00 e sobram 0.79 USD = 162 pts,
+   // MENOS que o spread: a posicao nasce com -1R e o VIGIA, obedecendo ao
+   // tecto, fecha-a ao primeiro tick. O defeito nao esta no VIGIA nem no
+   // tecto - esta em ABRIR uma ordem cujo tecto nao paga nem a saida nem a
+   // distancia que a propria ordem anunciou como 1R.
+   //
+   // Regra: o tecto tem de pagar DUAS coisas - o custo de sair a mercado
+   // (spread x 1.5) e o 1R que dimensionou o lote (oneRDist). O alvo e' o
+   // MAIOR dos dois. Quando o tecto do lote pedido nao chega, o volume desce
+   // para o maior que chega; se nem o lote minimo chega, a entrada e'
+   // recusada com motivo, em vez de ser aberta para morrer. Nao mexe em
+   // RiskCapPerTradeUsd, no tecto do vigia, no VIGIA, no alvo nem no SL:
+   // muda QUANTOS lotes entram (para baixo) e quando nao entram de todo.
+   if(EnableStoplessEntry && lot > 0.0 && oneRDist > 0.0)
+   {
+      double pontoT = SymbolInfoDouble(symbol, SYMBOL_POINT);
+
+      if(pontoT <= 0.0)
+         pontoT = _Point;
+
+      double askT = SymbolInfoDouble(symbol, SYMBOL_ASK);
+      double bidT = SymbolInfoDouble(symbol, SYMBOL_BID);
+      double spreadT = ((askT > bidT && bidT > 0.0 && pontoT > 0.0)
+                        ? (askT - bidT) / pontoT : 0.0);
+
+      if(spreadT > 0.0)
+      {
+         double alvoT  = MathMax(spreadT * CAP_TECTO_MIN_SPREAD_MULT, oneRDist);
+         double tectoT = StoplessCapPointsForVolume(symbol, pontoT, lot);
+
+         if(tectoT > 0.0 && tectoT < alvoT - 1e-8)
+         {
+            double lotViavel = VolumeComTectoViavel(symbol, pontoT, lot, alvoT);
+
+            if(lotViavel > 0.0 && lotViavel < lot - 1e-8)
+            {
+               if(DiagGateAllow(symbol, "TECTO_SPREAD", "REDUZIDO", 300))
+                  PrintFormat("[RISCO] LOTE REDUZIDO PELO TECTO | %s | spread=%.0f pts | R=%.0f pts | alvo=%.0f pts | tecto com %.3f lotes=%.0f pts (nao paga) | tecto com %.3f lotes=%.0f pts | teto=%.2f USD",
+                              symbol, spreadT, oneRDist, alvoT, lot, tectoT,
+                              lotViavel, StoplessCapPointsForVolume(symbol, pontoT, lotViavel),
+                              RiskCapPerTradeUsd());
+
+               lot = lotViavel;
+            }
+            else if(lotViavel <= 0.0)
+            {
+               if(DiagGateAllow(symbol, "TECTO_SPREAD", "RECUSADA", 300))
+                  PrintFormat("[RISCO] ENTRADA RECUSADA | %s | alvo=%.0f pts (R=%.0f, spread=%.0f x %.2f) | tecto com %.3f lotes=%.0f pts e nem o lote minimo %.3f chega | teto=%.2f USD | a posicao nasceria morta",
+                              symbol, alvoT, oneRDist, spreadT, CAP_TECTO_MIN_SPREAD_MULT,
+                              lot, tectoT, SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN),
+                              RiskCapPerTradeUsd());
+
+               EventTradeRejected(symbol,
+                                  "tecto de risco nao paga a saida nem o 1R anunciado",
+                                  "CAP_ABAIXO_DO_SPREAD");
+               return false;
+            }
+         }
+      }
+   }
+
    // v1.2.219 (23/11/2026): tecto efectivo por operacao com o lote FINAL.
    // Em conta micro vale MicroAccountRiskCapUsd (3,00 desde 25/11/2026) em vez do valor
    // dos inputs, porque 10% de 4,13 USD nao paga sequer o lote minimo.
    double capOperFinal = RiskCapPerTradeUsd();
+
+   // P1.3806 (11/12/2026): O RR E O RISCO PUBLICADOS AQUI SAO MEDIDOS NA
+   // DISTANCIA DE REFERENCIA, NAO NUM STOP QUE A ORDEM LEVA.
+   // MEDIDO em 11/12/2026 no journal: "[RISK] risco=5.28 USD | 96.1% do
+   // teto" e "[RISK] RR da entrada | ... | RR=1.71" sairam para uma ordem
+   // que a propria linha seguinte descrevia como "SEM STOP NA ENTRADA".
+   // Nenhum dos dois numeros esta errado na aritmetica; os dois estao
+   // errados no que AFIRMAM: RR=1.71 so existe se houver stop a 3500 pts e
+   // a ordem nao levou stop nenhum. Com EnableStoplessEntry o SL da ordem e
+   // zero (slPontos = 0.0 no bloco abaixo), portanto o numero passa a ser
+   // publicado como REFERENCIA e nao como risco da ordem.
+   bool   semStopNaOrdem = EnableStoplessEntry;
+   string seloRisco = (semStopNaOrdem
+                       ? " | ATENCAO: a ordem sai SEM SL; R e distancia de REFERENCIA (1R do vigia)"
+                       : " | SL da ordem");
 
    if(capOperFinal > 0.0 && oneRDist > 0.0)
    {
@@ -888,9 +1144,10 @@ bool ExecuteTrade(string symbol,int signal)
          // mensagem. O desfecho passou a ser o AJUSTE (estado pequeno e
          // estavel) e o risco continua a sair no texto.
          if(DiagGateAllow(symbol, "RISCO_REAL", ajuste, 14400))
-         PrintFormat("[RISK] RISCO REAL DA ORDEM | %s | %s | lote=%.3f | R=%.0f pts | risco=%.2f USD | teto=%.2f USD | %.1f%% do teto",
+         PrintFormat("[RISK] RISCO REAL DA ORDEM | %s | %s | lote=%.3f | R=%.0f pts | risco=%.2f USD | teto=%.2f USD | %.1f%% do teto | %s",
                      symbol, ajuste, lot, oneRDist, riscoFinal, capOperFinal,
-                     (capOperFinal > 0.0 ? 100.0 * riscoFinal / capOperFinal : 0.0));
+                     (capOperFinal > 0.0 ? 100.0 * riscoFinal / capOperFinal : 0.0),
+                     seloRisco);
       }
    }
 
@@ -1080,7 +1337,13 @@ bool ExecuteTrade(string symbol,int signal)
                   " | TP=",DoubleToString(tpPontos,0)," -> ",DoubleToString(alvoMinimo,0)," pts");
 
          tpPontos=alvoMinimo;
+   }
+   }
 
+   // 07/12/2026 (ALFA): o alvo em dinheiro do degrau deixa de estar preso ao
+   // piso de RR. O bloco abaixo vivia dentro de 'if(MinRewardRatio>0.0)' e, com
+   // MinRewardRatio=0, nunca corria: o alvo em USD existia no lote e na escada,
+   // nunca no TP. Saiu para fora e passa a valer por si.
    // v1.2.241 (25/11/2026) - P1.3672: O TP EM PRECO PASSA A PAGAR O CUSTO E A
    // VALER O ALVO EM DINHEIRO DO DEGRAU.
    // MEDIDO no backtest DELTA_A_GOLD_2D_M1OHLC de 25/11/2026 (GOLD M5, deposito
@@ -1106,31 +1369,188 @@ bool ExecuteTrade(string symbol,int signal)
       if(ptsCusto > 0.0 && ptsPiso > 0.0)
          ptsPiso += 1.0;
 
+      // v1.2.281 (07/12/2026) - P1.3768: A TRAVA DE LUCRO MANDA ACIMA DO TECTO.
+      //
+      // MEDIDO em 07/12/2026, conta real 391773676, BTCUSD H1, build v1.2.280:
+      // o piso de 4.00 USD (40000 pts em 0.010 lote) era calculado aqui e
+      // depois descartado, porque a condicao de subida exigia
+      // ptsPiso <= MaxTargetPoints=30000 (valor do grafico). O clamp de cima
+      // corre antes, portanto o TP ficava no valor do cenario
+      // (20000 pts = 2.00 USD, exactamente o gatilho da trava) e o servidor
+      // fechava ao preco do TP antes de a escada reescrever o alvo. Nos tres
+      // trades do dia os TP nasceram a 1.01, 2.07 e 2.035 USD, nunca 4.00.
+      //
+      // Regra: quando o alvo em dinheiro do degrau E a extensao declarada da
+      // trava de lucro (GrowthLockProfitExtendUsd), esse piso deixa de ser
+      // limitado por MaxTargetPoints. O tecto continua a mandar em todo o
+      // resto: TP de cenario, piso de custo, alvo adaptativo e o clamp acima.
+      // Nao mexe em lote, SL, distancia de risco nem em regra de entrada.
+      double alvoTrava    = GrowthLockProfitExtendUsd;
+      bool   alvoVemTrava = (GrowthLockProfitActive() && alvoTrava > 0.0 &&
+                             alvoUsdDegrau + 1e-9 >= alvoTrava);
+
       if(ptsPiso > tpPontos &&
-         (MaxTargetPoints <= 0 || ptsPiso <= (double)MaxTargetPoints))
+         (alvoVemTrava || MaxTargetPoints <= 0 ||
+          ptsPiso <= (double)MaxTargetPoints))
         {
          if(DiagGateAllow(symbol, "TP_COST_FLOOR", DoubleToString(ptsPiso, 0), 14400))
-            PrintFormat("[COST] TP ELEVADO | %s | TP %.0f -> %.0f pts | alvo em dinheiro %.2f USD | custo do spread %.2f USD em %.3f lote",
+            PrintFormat("[COST] TP ELEVADO | %s | TP %.0f -> %.0f pts | alvo em dinheiro %.2f USD | custo do spread %.2f USD em %.3f lote%s",
                         symbol, tpPontos, ptsPiso, alvoUsdDegrau,
-                        CostUsdOfTrade(symbol, lot), lot);
+                        CostUsdOfTrade(symbol, lot), lot,
+                        ((alvoVemTrava && MaxTargetPoints > 0 &&
+                          ptsPiso > (double)MaxTargetPoints)
+                         ? " | ACIMA DO TECTO MaxTargetPoints (a trava manda)" : ""));
 
          tpPontos = ptsPiso;
         }
      }
-      }
-   }
 
    double slRefPontos = slPontos;
 
    if(EnableStoplessEntry)
    {
       slPontos = 0.0;
-      if(DiagGateAllow(symbol, "SEM_STOP",
-               DoubleToString(tpPontos, 0) + "|" + DoubleToString(slRefPontos, 0), 14400))
+            // P1.3836 (13/12/2026): ESTE ANUNCIO DEIXA DE SER ABAFADO PELO PORTAO.
+      // MEDIDO no journal do forward, 11/12 00:00 a 13/12 00:40 (hora local):
+      // 8 linhas "SIMULACAO APROVADA" - que sempre saiu SEM portao - contra
+      // apenas 4 linhas "SEM STOP NA ENTRADA" no mesmo par de dias. Ou seja,
+      // METADE das entradas sem stop nao deixou rasto nenhum. A causa e a
+      // chave do portao: alvo|risco. Dois alvos em dinheiro iguais dentro de
+      // 4 h produzem o mesmo desfecho e a segunda entrada e engolida em
+      // silencio - exactamente o que o dono nao pode aceitar num EA que abre
+      // ordem sem stop. O volume medido e o do proprio caminho (8 em 2 dias),
+      // nao o de um tick: esta linha e impressa por DECISAO de envio, no mesmo
+      // ponto onde SIMULACAO APROVADA ja saia sem portao. Por isso a guarda
+      // sai e a linha passa a sair sempre.
       Print("EXECUTION: SEM STOP NA ENTRADA | ", symbol,
             " | risco de referencia=", DoubleToString(slRefPontos, 0), " pts",
-            " | alvo=", DoubleToString(tpPontos, 0), " pts");
+            " | alvo=", DoubleToString(tpPontos, 0), " pts",
+            " | SEM SL na ordem: o journal tem de dizer isto em TODA a entrada");
+
+      // v1.2.343 (18/12/2026) - R8: ENTRADA SEM STOP NUM SIMBOLO QUE ESTA
+      // INSTANCIA NAO VIGIA PASSA A SER RECUSADA.
+      //
+      // MEDIDO no journal do Strategy Tester em 18/12/2026 04:54 (run
+      // XAI_R6_regressao_v12342, build v1.2.342), com o EA a correr os defaults
+      // compilados:
+      //   EXECUTION: SEM STOP NA ENTRADA | ETHUSD | risco de referencia=300 pts
+      //   [RESUMO] #8 ETHUSD BUY 0.09 | ... stop=sem stop | vigia desta
+      //   instancia nao olha ETHUSD (so o simbolo do grafico)
+      // A instancia do grafico BTCUSD abriu ETHUSD SEM SL e sem vigia, porque
+      // `StoplessGuardOwnSymbolOnly=true` limita a gestao de posicoes ao simbolo
+      // do grafico. Sem SL na ordem E sem vigia nao existe stop nenhum: a
+      // posicao ficou a deriva (flutuante medido -32.45 USD) e so o dono a
+      // podia fechar. O defeito e de combinacao - `EnableStoplessEntry` ligado
+      // com `EnableMultiSymbol` ligado e o vigia por simbolo - e nenhuma das
+      // tres chaves dizia isso em separado.
+      //
+      // A guarda so RESTRINGE: recusa abrir quando a ordem sai sem SL e esta
+      // instancia nao a vai vigiar. Com SL na ordem (EnableStoplessEntry=false)
+      // a mesma entrada continua a passar, e nada de lote, alvo, stop, spread ou
+      // limite de risco e alterado.
+      if(StoplessGuardOwnSymbolOnly && symbol != _Symbol)
+        {
+         string motivoSemVigia = StringFormat(
+            "entrada sem stop recusada: o vigia desta instancia so olha %s e a ordem ia sem SL para %s",
+            _Symbol, symbol);
+
+         Print("EXECUTION: BLOQUEADA | ", symbol, " | ", motivoSemVigia);
+         EventTradeRejected(symbol, motivoSemVigia, "STOPLESS_SEM_VIGIA");
+         return false;
+        }
+
+
+      // v1.2.269 (07/12/2026) - A ENTRADA QUE NASCE DENTRO DO PROPRIO VIGIA.
+      //
+      // MEDIDO em 06/12/2026, conta real 391773676, SOLUSD M5, build v1.2.267:
+      //   19:46:41.396 (SOLUSD,M5) [TRADE] OPEN | SOLUSD | LOT=0.05 @ 60.86
+      //   19:46:41.908 (SOLUSD,M5) [SEM STOP] VIGIA FECHOU #270061462 |
+      //                SOLUSD | perda 47 pts >= 45 (auto R)
+      // O spread do SOLUSD era 47 pts e o stop automatico do vigia era 45 pts
+      // (piso StoplessArmMinPoints=30 x 1,5). A posicao nasceu com -1R: aberta
+      // ao ASK e marcada ao BID, a perda do primeiro tick (47 pts) ja passava o
+      // limite (45 pts) e o vigia fechou-a 512 ms depois. Repetiu-se 3x
+      // (00:46:41, 00:48:12 e 00:48:22 no servidor = -0,24 -0,24 -0,23 USD),
+      // -0,71 USD no total, 10,8% do saldo de 6,60: o custo era o spread, por
+      // aritmetica, nao por mercado.
+      //
+      // Regra: se o spread corrente consome SpreadVsEmergencyRMaxPct % ou mais
+      // do stop que o vigia vai usar, a entrada e recusada. Nao mexe em tecto,
+      // lote, alvo nem distancia: apenas impede abrir uma posicao que ja nasce
+      // no gatilho. ATE a v1.2.333 a distancia lida era StoplessRiskDistancePoints(),
+      // o 1R que dimensiona o lote. DESDE a v1.2.334 (P1.3851) le o limite
+      // EFECTIVO do VIGIA (StoplessEffectiveLimitPoints) - o numero que fecha a posicao.
+      if(SpreadVsEmergencyRMaxPct > 0.0)
+      {
+         double pontoG   = ((point > 0.0) ? point : _Point);
+         double askG     = SymbolInfoDouble(symbol, SYMBOL_ASK);
+         double bidG     = SymbolInfoDouble(symbol, SYMBOL_BID);
+         double spreadG  = ((askG > bidG && bidG > 0.0 && pontoG > 0.0)
+                            ? (askG - bidG) / pontoG : 0.0);
+         // P1.3851: o portao le o limite EFECTIVO (o que o VIGIA aplica),
+         // nao o 1R que dimensiona o lote. Ver StoplessEffectiveLimitPoints.
+         double rPortao   = StoplessRiskDistancePoints(symbol);
+         double vigiaPts  = StoplessEffectiveLimitPoints(symbol, lot);
+
+         if(vigiaPts > 0.0 && spreadG > 0.0 &&
+            spreadG * 100.0 >= vigiaPts * SpreadVsEmergencyRMaxPct)
+         {
+            if(DiagGateAllow(symbol, "SPREAD_VS_VIGIA",
+                             DoubleToString(spreadG, 0), 3600))
+               PrintFormat("[RISK] ENTRADA RECUSADA | %s | spread %.0f pts = %.0f%% do limite EFECTIVO do vigia (%.0f pts) | R que dimensionou=%.0f pts | limite %.0f%% | a posicao nasceria no gatilho",
+                           symbol, spreadG, (spreadG * 100.0 / vigiaPts),
+                           vigiaPts, rPortao, SpreadVsEmergencyRMaxPct);
+
+            EventTradeRejected(symbol, "spread consome o stop do vigia sem stop",
+                               "SPREAD_NO_STOP");
+            return false;
+         }
+      }
    }
+
+   //==================================================
+   // v1.2.344 (18/12/2026) - R10: O SL NAO PODE NASCER DENTRO DO SPREAD.
+   //------------------------------------------------
+   // MEDIDO no Strategy Tester em 18/12/2026 (run 7720789942394125546),
+   // conta demo 1302510369, BTCUSD M15, perfil vivo (StopLossPoints=3500),
+   // Model=1: 639 tentativas de ordem e 639 recusas do servidor com
+   // "[RETRY] ORDERCHECK FAILED | Retcode=10016 | Comment=Invalid stops",
+   // ZERO ordens aceites em 5,7 dias simulados - e o portao de custo tinha
+   // aprovado 133 dessas entradas ([COST] OK).
+   //
+   // A causa e aritmetica e nao depende do alvo: a ancora do stop e o MESMO
+   // lado do preco que a ordem (ask numa compra, bid numa venda), logo
+   // req.sl = ask - 3500*point = ask - 35.00; com o spread medido de 3000 a
+   // 4000 pts (30 a 40) esse SL fica ACIMA do bid, isto e dentro do spread,
+   // e o servidor recusa. Na venda o simetrico: bid + 35.00 fica abaixo do
+   // ask.
+   //
+   // Regra: se o spread corrente for maior ou igual a distancia do SL, a
+   // entrada e recusada e o motivo e nomeado. NAO se alarga o SL (o risco
+   // ja dimensionado mudaria) e NAO se muda a ancora: so se deixa de gastar
+   // centenas de envios que o servidor recusaria de qualquer forma.
+   if(slPontos > 0.0 && point > 0.0)
+     {
+      double askSlGate = SymbolInfoDouble(symbol, SYMBOL_ASK);
+      double bidSlGate = SymbolInfoDouble(symbol, SYMBOL_BID);
+      double spreadSlPts = ((askSlGate > bidSlGate && bidSlGate > 0.0)
+                            ? (askSlGate - bidSlGate) / point : 0.0);
+
+      if(spreadSlPts > 0.0 && spreadSlPts >= slPontos)
+        {
+         if(DiagGateAllow(symbol, "SL_DENTRO_DO_SPREAD",
+                          DoubleToString(spreadSlPts, 0), 3600))
+            PrintFormat("[RISK] ENTRADA RECUSADA | %s | spread %.0f pts >= SL %.0f pts | o SL nasceria DENTRO do spread e o servidor recusa com Invalid stops | alargar o SL mudaria o risco ja dimensionado (lote %.3f) | cruzar o spread custa %.2f USD por lote", 
+                        symbol, spreadSlPts, slPontos, lot,
+                        ((spreadSlPts * point) > 0.0
+                         ? (spreadSlPts * point) * SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE) / (SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE) > 0.0 ? SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE) : point)
+                         : 0.0));
+
+         EventTradeRejected(symbol, "SL dentro do spread", "SL_DENTRO_DO_SPREAD");
+
+         return false;
+        }
+     }
 
    if(signal == 1) // BUY
    {
@@ -1166,21 +1586,37 @@ bool ExecuteTrade(string symbol,int signal)
    // ANTES de qualquer envio. Se o custo come mais que `MaxCostPctOfTarget`
    // do alvo, a entrada e recusada com o numero na cara - nao com um generico
    // "spread alto".
-   string motivoCusto = "";
+   //==================================================
+   // v1.2.340 (17/12/2026) - R2: PORTAO DE EXPECTANCIA MEDIDA
+   //--------------------------------------------------
+   // Corre DEPOIS do lote/alvo/stop estarem definidos e ANTES de qualquer envio,
+   // ao lado do portao de custo. Mede o proprio resultado do simbolo (deals
+   // fechados com a magic desta instancia, janela EdgeGateHistoryDays) e recusa
+   // entrada nova quando a amostra ja e suficiente e o PF esta abaixo do minimo.
+   // Medido em 17/12/2026 19:09 com o R1: conta PF=0.32 EP=-0.68 USD em T=102.
+   // SO RESTRINGE: nenhum lote, alvo, stop, spread, RR ou limite e aumentado.
+   //==================================================
+   string motivoEdge = "";
 
-   if(!CostGateCheck(symbol, lot, tpPontos,
-                     (slRefPontos > 0.0 ? slRefPontos : slPontos), motivoCusto))
-   {
-      // v1.2.54 (31/10/2026) - P1.31: esta linha repetia, sem o detalhe, o que o
-      // CostGate acabara de imprimir ([COST] BLOQUEADO com o MESMO motivo) - o
-      // mesmo evento duas vezes, 78 606 pares no ultimo run (12,2% do output).
-      // O desfecho por simbolo passa a 1 linha por 4 h. A rejeicao em si nao
-      // mudou: EventTradeRejected e o return false continuam a acontecer sempre.
-      if(DiagGateAllow(symbol, "CUSTO_BLOQ", "BLOQUEADO", 14400))
-         Print("EXECUTION: CUSTO BLOQUEADO | ", symbol, " | ", motivoCusto);
-      EventTradeRejected(symbol, motivoCusto, "COST_TOO_HIGH");
-      return false;
-   }
+   if(!EdgeGateCheck(symbol, motivoEdge))
+     {
+      Print("EXECUTION: EDGE BLOQUEADO | ", symbol, " | ", motivoEdge);
+      EventTradeRejected(symbol, motivoEdge, "EDGE_NAO_POSITIVO");
+      return(false);
+     }
+
+   //--------------------------------------------------
+   // v1.2.342 (17/12/2026) - R4: O PORTAO DE CUSTO MUDOU DE LUGAR E DE
+   // CRITERIO. Ele ficava AQUI, antes da simulacao, e julgava o custo por duas
+   // percentagens (custo/alvo e custo/risco) - um veredicto binario que ignora
+   // a probabilidade de o alvo ser atingido. Passa a correr DEPOIS da
+   // simulacao, com o `probability_success` que a propria entrada produziu, e a
+   // decidir por EV = p*alvo - (1-p)*risco - custo (Filters/CostGate.mqh).
+   // Nada entre este ponto e a simulacao altera lote, alvo ou stop, portanto os
+   // numeros de custo sao os mesmos de antes; o que muda e o criterio e a ordem
+   // no funil. Sem probabilidade medida o portao cai na regra percentual.
+   //--------------------------------------------------
+
 
    // RISCO EM DINHEIRO x ORCAMENTO DO DIA (23/10/2026)
    //==================================================
@@ -1223,18 +1659,22 @@ bool ExecuteTrade(string symbol,int signal)
                " | efetivo=",DoubleToString(riscoUSD,2),
                " | fator=",DoubleToString(fatorRisco,2),
                " | lot=",DoubleToString(lot,3),
-               " | stop=",DoubleToString(slRefPontos,0)," pts",
-               " | ajuste RiskPerTradePercent/StopLossPoints se nao for isso");
+               " | stop",(semStopNaOrdem ? "_ref" : ""),"=",DoubleToString(slRefPontos,0)," pts",
+               " | ajuste RiskPerTradePercent/StopLossPoints se nao for isso",
+               (semStopNaOrdem ? " | ATENCAO: a ordem sai SEM SL" : ""));
    }
 
    // RR realizado desta entrada (alvo / stop de referencia)
    if(slRefPontos>0.0 && tpPontos>0.0)
       if(DiagGateAllow(symbol, "RR_ENTRADA",
                DoubleToString(slRefPontos, 0) + "|" + DoubleToString(tpPontos, 0), 14400))
-      Print("[RISK] RR da entrada | ",symbol,
+      Print("[RISK] RR ",
+            (semStopNaOrdem ? "de REFERENCIA (a ordem sai SEM SL)" : "da entrada"),
+            " | ",symbol,
             " | TP=",DoubleToString(tpPontos,0)," pts",
-            " | SL=",DoubleToString(slRefPontos,0)," pts",
-            " | RR=",DoubleToString(tpPontos/slRefPontos,2));
+            " | SL",(semStopNaOrdem ? "_ref" : ""),"=",DoubleToString(slRefPontos,0)," pts",
+            " | RR=",DoubleToString(tpPontos/slRefPontos,2),
+            (semStopNaOrdem ? " (so existe com um stop que a ordem nao levou)" : ""));
 
    // STOP LOSS OBRIGATORIO (05/10/2026)
    //==================================================
@@ -1338,11 +1778,12 @@ bool ExecuteTrade(string symbol,int signal)
          simResult.reason,
          " | Prob=",
          DoubleToString(simResult.probability_success,2),
-         " | RR=",
+         " | RR_sim=",
          DoubleToString(simResult.risk_reward,2),
          " | R_sim=",
          DoubleToString(slRefSim,0),
-         " pts"
+         " pts",
+         (semStopNaOrdem ? " (R de referencia; a ordem sai SEM SL)" : "")
       );
 
       EventTradeRejected(symbol, simResult.reason, "SIM_BLOCKED");
@@ -1355,9 +1796,33 @@ bool ExecuteTrade(string symbol,int signal)
       symbol,
       " | Prob=",
       DoubleToString(simResult.probability_success,2),
-      " | RR=",
-      DoubleToString(simResult.risk_reward,2)
+      " | RR_sim=",
+      DoubleToString(simResult.risk_reward,2),
+      (semStopNaOrdem ? " | R de referencia (a ordem sai SEM SL)" : "")
    );
+   //==================================================
+   // v1.2.342 (17/12/2026) - R4: TRAVA DE CUSTO POR VALOR ESPERADO
+   //--------------------------------------------------
+   // Corre com o numero que a simulacao acabou de medir. Se `p` nao existir
+   // (probabilidade fora de 0..1) a funcao cai na regra percentual da v1.2.25 e
+   // a linha [COST] diz que o EV nao foi medido - nada e estimado no lugar.
+   //==================================================
+   string motivoCusto = "";
+
+   if(!CostGateCheck(symbol, lot, tpPontos,
+                     MathMax((slRefPontos > 0.0 ? slRefPontos : slPontos), RiskDistancePointsForCap(symbol, (int)MathRound(slRefPontos))),
+                     motivoCusto, simResult.probability_success))
+   {
+      // v1.2.54 (31/10/2026) - P1.31: o desfecho por simbolo fica a 1 linha por
+      // 4 h (o [COST] BLOQUEADO do proprio portao ja traz os numeros). A recusa
+      // em si nao mudou: EventTradeRejected e o return false acontecem sempre.
+      if(DiagGateAllow(symbol, "CUSTO_BLOQ", "BLOQUEADO", 14400))
+         Print("EXECUTION: CUSTO BLOQUEADO | ", symbol, " | ", motivoCusto);
+      EventTradeRejected(symbol, motivoCusto, "COST_TOO_HIGH");
+      return false;
+   }
+
+
    // v1.4.0 (Etapa 4): pronto para executar
    StateSet(symbol, STATE_EXECUTION_READY);
 
@@ -1412,6 +1877,11 @@ bool ExecuteTrade(string symbol,int signal)
          IntegerToString(ticket)
       );
 
+
+      // P1.3831: a pontuacao que autorizou ESTA entrada fica publicada por
+      // simbolo, para o fecho a poder gravar no historico sem inventar um
+      // valor novo. Ver o bloco no topo deste ficheiro.
+      PublicarPontuacaoIA(symbol);
       return true;
    }
    else

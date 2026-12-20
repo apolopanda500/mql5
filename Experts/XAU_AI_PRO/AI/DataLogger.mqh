@@ -10,6 +10,79 @@
 #include <KCI\\KCI_Volatility_Distance.mqh>
 #include <KCI\\KCI_Directional_Matrix.mqh>
 
+//+------------------------------------------------------------------+
+//| v1.2.319 (09/12/2026) - P1.3812                                  |
+//| MARCADOR EM FICHEIRO DO ECO [DATA] SAVED.                        |
+//|                                                                  |
+//| MEDIDO 09/12/2026: o portao por GlobalVariable do P1.79 segura a |
+//| repeticao DENTRO de uma sessao (sonda Scripts\XAI_GVProbe.mq5 as  |
+//| 23:33:35 leu datasaved_BTCUSD=23:14:37, idade 1138 s) mas NAO    |
+//| atravessa um reload: as 23:34:31 o EA recarregou com o build     |
+//| v1.2.318, as 23:34:32 as 43 chaves XAI_LG_* ficaram TODAS        |
+//| re-carimbadas e as 23:34:32.485/.33.940 a MESMA vela voltou a    |
+//| sair. E o mesmo mecanismo que o P1.3810 mediu no Kill Switch.    |
+//|                                                                  |
+//| Falha de ficheiro devolve false, logo a linha SAI (fail-open):   |
+//| erro de log nunca esconde informacao.                            |
+//+------------------------------------------------------------------+
+#define XAI_DL_ECHO_FILE "XAU_AI_PRO\\logger_echo.visto"
+
+bool DataLoggerEchoJaPublicado(const string symbol,const datetime dia)
+  {
+   string chave = symbol + ";" + TimeToString(dia, TIME_DATE);
+   int h = FileOpen(XAI_DL_ECHO_FILE, FILE_READ | FILE_TXT | FILE_ANSI |
+                    FILE_SHARE_READ | FILE_SHARE_WRITE);
+
+   if(h == INVALID_HANDLE)
+      return(false);
+
+   bool achou = false;
+
+   while(!FileIsEnding(h))
+     {
+      if(FileReadString(h) == chave)
+        {
+         achou = true;
+         break;
+        }
+     }
+
+   FileClose(h);
+   return(achou);
+  }
+
+void DataLoggerEchoMarcar(const string symbol,const datetime dia)
+  {
+   string chave = symbol + ";" + TimeToString(dia, TIME_DATE);
+   string hoje  = TimeToString(dia, TIME_DATE);
+   string corpo = "";
+   int h = FileOpen(XAI_DL_ECHO_FILE, FILE_READ | FILE_TXT | FILE_ANSI |
+                    FILE_SHARE_READ | FILE_SHARE_WRITE);
+
+   if(h != INVALID_HANDLE)
+     {
+      while(!FileIsEnding(h))
+        {
+         string l = FileReadString(h);
+
+         // guarda apenas as chaves do MESMO dia: o ficheiro nao cresce
+         if(StringLen(l) > 0 && l != chave && StringFind(l, ";" + hoje) > 0)
+            corpo += l + "\r\n";
+        }
+
+      FileClose(h);
+     }
+
+   int w = FileOpen(XAI_DL_ECHO_FILE, FILE_WRITE | FILE_TXT | FILE_ANSI |
+                    FILE_SHARE_READ | FILE_SHARE_WRITE);
+
+   if(w == INVALID_HANDLE)
+      return;
+
+   FileWriteString(w, corpo + chave + "\r\n");
+   FileClose(w);
+  }
+
 
 //==================================================
 // DATA LOGGER
@@ -163,7 +236,7 @@ double DL_GetSpread(
 // INICIALIZAÃ‡ÃƒO
 //==================================================
 
-// P1.3683 (01/12/2026) - TRINCO DE ESCRITA DO dataset.csv
+// P1.3704 (01/12/2026) - TRINCO DE ESCRITA DO dataset.csv
 //==================================================
 // MEDIDO em 01/12/2026 (probes 3 e 4, build 6363):
 //  - FileLock/FileUnlock NAO existem no MQL5 (erro de compilacao).
@@ -176,7 +249,10 @@ double DL_GetSpread(
 // O trinco liberta-se sozinho quando o dono fecha o handle ou morre,
 // logo nao existe risco de lock obsoleto.
 #define DL_LOCK_FILE  "Data\\dataset.lock"
-#define DL_LOCK_TRIES 200
+// v1.2.260 (02/12/2026) - P1.3685: com 12 instancias a fechar a vela M5 no
+// mesmo segundo, 200 x 5 ms (1 s) falhava dezenas de vezes por hora. Aos 2 s
+// (400 x 5 ms) o teto continua limitado e o eco passa a 1x/hora por simbolo.
+#define DL_LOCK_TRIES 400
 #define DL_LOCK_SLEEP 5
 
 //+------------------------------------------------------------------+
@@ -216,6 +292,45 @@ void DataLoggerUnlock(int &h)
       FileClose(h);
       h=INVALID_HANDLE;
      }
+  }
+
+//+------------------------------------------------------------------+
+//| TRINCO POR CICLO (v1.2.260 / P1.3705)                            |
+//|                                                                  |
+//| MEDIDO em 02/12/2026, journal 23:26:25: o HealthMonitor acusou   |
+//| "timeout de tick | Seconds=16". Causa: UpdateDataset percorre os |
+//| 12 simbolos do universo dentro do OnTick e cada SaveMarketData   |
+//| tentava o trinco 200x5 ms = 1 s, portanto 12 registos podiam     |
+//| somar ate 12 s de Sleep no MESMO tick.                           |
+//| CORRECCAO: o trinco passa a ser adquirido UMA vez por ciclo      |
+//| (UpdateDataset) em vez de uma vez por registo. As aquisicoes por |
+//| vela caem de 144 (12 instancias x 12 simbolos) para 12, e a      |
+//| espera maxima dentro do OnTick cai de 12 s para 2 s. A regra do  |
+//| P1.3704 nao muda: sem trinco NAO se escreve.                     |
+//+------------------------------------------------------------------+
+int dlCycleLock=INVALID_HANDLE;
+
+//+------------------------------------------------------------------+
+//| Adquire o trinco para um ciclo inteiro. false = outra instancia  |
+//| o tem; o chamador descarta o ciclo em vez de esperar 1 s por     |
+//| registo.                                                         |
+//+------------------------------------------------------------------+
+bool DataLoggerBeginCycle()
+  {
+   if(dlCycleLock!=INVALID_HANDLE)
+      return true;   // ja esta na mao desta instancia neste ciclo
+
+   dlCycleLock=DataLoggerLock();
+
+   return(dlCycleLock!=INVALID_HANDLE);
+  }
+
+//+------------------------------------------------------------------+
+//| Liberta o trinco do ciclo (no-op quando nunca foi adquirido).    |
+//+------------------------------------------------------------------+
+void DataLoggerEndCycle()
+  {
+   DataLoggerUnlock(dlCycleLock);
   }
 
 
@@ -546,19 +661,35 @@ void SaveMarketData(string symbol="")
 // GRAVAÃ‡ÃƒO
 //================================================
 
-   // P1.3683 (01/12/2026): o FileSeek(dataFile,0,SEEK_END) daqui foi
+   // P1.3704 (01/12/2026): o FileSeek(dataFile,0,SEEK_END) daqui foi
    // substituido pela aquisicao do trinco exclusivo. Sem trinco NAO se
    // escreve: um registo perdido e melhor do que um dataset corrompido.
-   int dlLock=DataLoggerLock();
+      // v1.2.260 (02/12/2026) - P1.3705: o trinco pode ja estar na mao desta
+   // instancia, adquirido uma vez por ciclo em UpdateDataset(). Nesse caso o
+   // registo usa-o sem nova aquisicao nem libertecao: quem pediu o ciclo e
+   // quem o liberta no fim do ciclo.
+   int dlLock=dlCycleLock;
+   bool dlLockProprio=false;
 
    if(dlLock==INVALID_HANDLE)
      {
-      Print("[DATA] TRINCO OCUPADO | ", symbol, " | registo descartado para nao corromper o dataset");
+      dlLock=DataLoggerLock();
+      dlLockProprio=true;
+     }
+
+   if(dlLock==INVALID_HANDLE)
+     {
+      // P1.3705: o registo NAO se perde - dlLastClosedBars[ ] so avanca
+      // depois de gravar, logo a vela volta a ser tentada no tick seguinte.
+      // O que inflacionava era o eco: 1 linha por tentativa falhada.
+      if(AccountLogGatePodeImprimir("data_trinco_" + symbol, 3600))
+         Print("[DATA] TRINCO OCUPADO | ", symbol, " | registo adiado para a proxima tentativa (dataset intacto)");
 
       return;
      }
 
-   // P1.3681 (01/12/2026): A ESCRITA CONCORRENTE DO dataset.csv.
+   // P1.3704 (01/12/2026): A ESCRITA CONCORRENTE DO dataset.csv. Unificado:
+   // era P1.3681 aqui e P1.3683 nos restantes 11 sitios do mesmo defeito; mapa unificado de 04/12/2026: P1.3704 (ver EQUIPE/IDS.md).
    // MEDIDO em 01/12/2026 no ficheiro vivo: 570 de 35.728 linhas (1,6%)
    // truncadas, com amostras '9.16 04:25:00,USDSEK,...' e '.16 04:30:00,...'.
    // CAUSA: as 13 instancias mantinham cada uma o SEU handle aberto e o SEU
@@ -584,7 +715,7 @@ void SaveMarketData(string symbol="")
    if(dlWriteHandle==INVALID_HANDLE)
      {
       Print("[DATA] WRITE OPEN ERROR | ", symbol, " | codigo=", GetLastError());
-      DataLoggerUnlock(dlLock);
+      if(dlLockProprio) DataLoggerUnlock(dlLock);
       return;
      }
 
@@ -630,7 +761,7 @@ void SaveMarketData(string symbol="")
          GetLastError()
       );
 
-      DataLoggerUnlock(dlLock);
+      if(dlLockProprio) DataLoggerUnlock(dlLock);
       return;
      }
 
@@ -639,7 +770,7 @@ void SaveMarketData(string symbol="")
    FileClose(dlWriteHandle);
    dlWriteHandle=INVALID_HANDLE;
 
-   DataLoggerUnlock(dlLock);
+   if(dlLockProprio) DataLoggerUnlock(dlLock);
 
 
 // Atualiza somente depois da gravaÃ§Ã£o correta
@@ -663,25 +794,38 @@ void SaveMarketData(string symbol="")
       // v1.2.92 (02/11/2026) - P1.79: era 1 linha por simbolo por INSTANCIA
       // (11 simbolos x 15 graficos = 165 linhas por dia a dizer o mesmo).
       // Passa a 1 linha por simbolo por CONTA por dia.
-      if(EnableVerboseDebug && !MQLInfoInteger(MQL_TESTER) && dlLastEchoDay[symbolIndex] != diaAtual
-         && AccountLogGatePodeImprimir("datasaved_" + symbol, 86400))
+      // v1.2.319 (09/12/2026) - P1.3812: A PROMESSA ACIMA NAO SE CUMPRIA.
+      // MEDIDO no journal de 09/12/2026: 92 linhas [DATA] SAVED no dia para
+      // 90 arranques do EA (1 linha em 14 arranques, 2 em 33, 3 em 3 e 4 em
+      // 1) e a MESMA vela TIME=2026.12.09 12:45:00 anunciada 13 vezes entre
+      // 08:03:56.657 e 08:13:30.216. O portao por GlobalVariable nao
+      // atravessa um reload (medido: ver o bloco dos helpers no topo). O eco
+      // passa a usar marcador em ficheiro, que e o mecanismo provado no
+      // P1.3810, e o carimbo local avanca SEMPRE, para o marcador nao ser
+      // lido em cada vela fechada durante o resto do dia.
+      if(EnableVerboseDebug && !MQLInfoInteger(MQL_TESTER) && dlLastEchoDay[symbolIndex] != diaAtual)
       {
+         // decide UMA vez por dia por instancia, saia a linha ou nao
          dlLastEchoDay[symbolIndex] = diaAtual;
 
-         Print(
-            "[DATA] SAVED | ",
-            symbol,
-            " | TIME=",
-            TimeToString(
-               closedBarTime,
-               TIME_DATE |
-               TIME_SECONDS
-            )
-         );
+         if(!DataLoggerEchoJaPublicado(symbol, diaAtual))
+         {
+            DataLoggerEchoMarcar(symbol, diaAtual);
+
+            Print(
+               "[DATA] SAVED | ",
+               symbol,
+               " | TIME=",
+               TimeToString(
+                  closedBarTime,
+                  TIME_DATE |
+                  TIME_SECONDS
+               )
+            );
+         }
       }
    }
   }
-
 
 //==================================================
 // FECHAR DATA LOGGER
@@ -719,3 +863,5 @@ void DataLoggerClose()
 #endif
 
 //+------------------------------------------------------------------+
+
+

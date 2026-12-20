@@ -42,6 +42,7 @@ private:
    static double PredictionAgeHours(const string file);
 
    static double PredictionAgeSeconds(const string file);
+   static string ClasseDoModeloNoFicheiro(const string file);
 
 public:
 
@@ -162,6 +163,46 @@ double CProductionChecklist::PredictionAgeSeconds(const string file)
       return -1.0;
 
    return horas * 3600.0;
+}
+
+//==================================================
+// R21 (20/12/2026): QUAL MODELO RESPONDEU, LIDO DO MESMO FICHEIRO
+//==================================================
+// O item AI dizia PASS so por o JSON ser fresco. MEDIDO em 20/12/2026 nos
+// ficheiros Data/prediction_*.json: os cripto e o GOLD trazem
+// "class_model":"MULTI_CRYPTO" / "MULTI_METALS" e o "reason" diz que o modelo
+// do PROPRIO ativo foi reprovado na validacao walk-forward. Com
+// BlockClassModelAI=true (R20) essa IA nao autoriza entrada nenhuma - e o
+// relatorio dizia 17/17 READY: YES. Verde a esconder que o EA nao pode operar.
+// Este campo passa a ser lido do mesmo ficheiro que a idade ja le.
+string CProductionChecklist::ClasseDoModeloNoFicheiro(const string file)
+{
+   int h = FileOpen(file, FILE_READ|FILE_TXT|FILE_ANSI);
+
+   if(h == INVALID_HANDLE)
+      return "";
+
+   string txt = "";
+
+   while(!FileIsEnding(h) && StringLen(txt) < 65536)
+      txt += FileReadString(h);
+
+   FileClose(h);
+
+   string chave = "\"class_model\":\"";
+   int p = StringFind(txt, chave);
+
+   if(p < 0)
+      return "";
+
+   p += StringLen(chave);
+
+   int q = StringFind(txt, "\"", p);
+
+   if(q < 0)
+      return "";
+
+   return StringSubstr(txt, p, q - p);
 }
 
 //==================================================
@@ -476,6 +517,25 @@ void CProductionChecklist::CheckAI()
           + "s | motor ignora, fallback tecnico (nao bloqueia)";
    }
 
+   // R21 (20/12/2026): A ORIGEM DO MODELO ENTRA NO VEREDICTO.
+   // Antes: PASS com a IA a responder por CLASSE e BlockClassModelAI=true a
+   // recusar todas as entradas - o relatorio dizia READY: YES a um EA parado.
+   string classeModelo = ClasseDoModeloNoFicheiro(file);
+   bool porClasse = (StringLen(classeModelo) > 0);
+
+   if(ok && porClasse)
+     {
+      if(BlockClassModelAI)
+        {
+         ok = false;
+         msg += " | MODELO POR CLASSE (" + classeModelo + "): modelo do proprio ativo reprovado; BlockClassModelAI=true recusa todas as entradas com esta IA";
+        }
+      else
+         msg += " | MODELO POR CLASSE (" + classeModelo + ") | BlockClassModelAI=false: score de classe entra na decisao";
+     }
+   else if(ok)
+      msg += " | modelo do proprio ativo";
+
    if(!ok && RequireAIJSON)
       msg += " | BLOQUEIA (RequireAIJSON=true)";
 
@@ -695,9 +755,16 @@ void CProductionChecklist::CheckDashboard()
 
 void CProductionChecklist::CheckScanner()
 {
-   bool ok = EnableMultiSymbol;
+   // P1.3813 (v1.2.320): P1.46 aplicado ao item 15. O scanner multi-symbol e
+   //   uma opcao de operacao, nao uma avaria: no modo single-symbol (1 simbolo
+   //   por grafico) o item fica PASS com a marca '(opcional)'.
+   if(!EnableMultiSymbol)
+   {
+      SetResult(15, true, "Multi-symbol desativado (opcional): modo single-symbol, 1 simbolo por grafico");
+      return;
+   }
 
-   SetResult(15, ok, ok ? "Multi-symbol habilitado" : "Scanner multi-symbol desabilitado");
+   SetResult(15, true, "Multi-symbol habilitado");
 }
 
 //==================================================
@@ -706,9 +773,15 @@ void CProductionChecklist::CheckScanner()
 
 void CProductionChecklist::CheckPerformance()
 {
-   bool ok = EnableBacktestAnalyzer || EnableBenchmark;
+   // P1.3813 (v1.2.320): mesmo tratamento do item 15 - analyzer e benchmark
+   //   desligados sao opcao de operacao, nao avaria.
+   if(!EnableBacktestAnalyzer && !EnableBenchmark)
+   {
+      SetResult(16, true, "Analise de performance desativada (opcional)");
+      return;
+   }
 
-   SetResult(16, ok, ok ? "Metricas de performance ativas" : "Analise de performance desabilitada");
+   SetResult(16, true, "Metricas de performance ativas");
 }
 
 //==================================================
@@ -783,7 +856,10 @@ void CProductionChecklist::LogResults()
 
    if(LogInicioDetalhe()) Print("[CHECKLIST] ", passou, "/", m_item_count, " passed",
          (falhas == "" ? " | sem falhas" : (" | falhas: " + falhas)),
-         " | READY=", (m_all_passed ? "SIM" : "NAO"),
+         " | READY(sem falha critica)=", (m_all_passed ? "SIM" : "NAO"),
+         (m_all_passed && passou < m_item_count
+            ? " | ATENCAO: " + IntegerToString(m_item_count - passou) + " item(ns) OPCIONAL(IS) reprovado(s) - nao impedem operar"
+            : ""),
          " | relatorio completo: Common\\Files\\XAU_AI_PRO\\ProductionChecklist.txt");
 
    // P1.44: FILE_WRITE sozinho apaga o conteudo na abertura.

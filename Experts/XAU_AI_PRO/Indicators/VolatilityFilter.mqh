@@ -387,6 +387,132 @@ bool ATRDropShouldForce(string symbol)
    return true;
 }
 
+//==================================================
+// P1.3671 (06/12/2026) - DELTA: A BANDA GLOBAL ANCORADA NO BID DESCARTA
+// HISTORIA LEGITIMA EM TENDENCIA FORTE.
+//
+// MEDIDO ANTES DE MEXER, com a sonda de leitura Scripts\delta_atr_measure.mq5
+// (nenhuma ordem, nenhum ficheiro do EA tocado), na janela real do EA
+// (period*20+10 = 290 barras) contra o bid do instante:
+//   BTCUSD H1 | 196 de 290 descartadas | sanas=94  | ATR 884.32 vs 883.47
+//   BTCUSD H4 | 264 de 290 descartadas | sanas=26  | ATR 2369.18 vs 2033.86 (-14.15%)
+//   BTCUSD D1 | 286 de 290 descartadas | sanas=4   | ATR 0.00 SEM LEITURA
+//   ETHUSD D1 | 229 de 290 descartadas | sanas=61  | ATR 115.41 vs 118.85 (+2.98%)
+//   SOLUSD D1 | 197 de 290 descartadas | sanas=93  | ATR 4.88 vs 5.31 (+8.82%)
+//   DOGEUSD D1| 267 de 290 descartadas | sanas=23  | ATR 0.00417 vs 0.00428
+//   XRPUSD H4 | 164 de 290 descartadas | sanas=126 | ATR identico
+// e ZERO barras descartadas por baixo da banda em todas as series: o descarte
+// e todo do lado de CIMA, ou seja historia legitima que negociou acima de
+// bid*1.25. Causa: a banda e ancorada no bid de AGORA e a janela cobre ~12
+// dias de H1, ~48 dias de H4 e ~290 dias de D1; o BTC caiu ~33% em 12 dias,
+// logo tudo o que negociou acima de 58471 passou a ser "impossivel".
+//
+// O EFEITO NAO E SO PERDER BARRAS: o alisamento de Wilder perde AQUECIMENTO,
+// que e exactamente o defeito que o P1.137 mediu e corrigiu ao passar a janela
+// de 45 para 290 barras. Com 26 barras de semente o residuo e (13/14)^11 = 46%
+// e o ATR sai 14% acima do convergido, que e o numero usado pelo trailing
+// (ATRMultiplier=1.2), pelo alvo dinamico e pelo armPts. Com 4 barras nao ha
+// leitura nenhuma.
+//
+// CORRECAO: o criterio deixa de ser GLOBAL (banda contra o bid) e passa a ser
+// LOCAL (continuidade com a vizinhanca). Uma barra so e descartada quando nao
+// e continua com as barras ao lado: high acima de ATR_SAN_REF_HI_FAC vezes a
+// mediana local, low abaixo de ATR_SAN_REF_LO_FAC, preco nao positivo, ou
+// high < low. O caso que a guarda original existia para apanhar continua a ser
+// apanhado: o USDBRL media 7 barras de 89657 dentro de uma serie de 5.62
+// (factor 15950) e o USDCOP 2270000 e 0.61 contra 3312 (factor 685 e 0.0002).
+// A mediana e apurada em segunda passagem, para cobrir blocos CONTIGUOS de
+// barras corrompidas. A prova de identidade de serie que ja existia acima
+// (XAI_FechoPertenceAoSimbolo, 20% contra o bid) NAO foi tocada e continua a
+// ser a guarda que recusa uma serie inteira de outro instrumento.
+//
+// Nenhum limite, lote, alvo, stop, spread, preco, RR, regra de entrada ou de
+// saida, ou parametro de risco e alterado: muda QUAIS barras entram no mesmo
+// calculo de True Range + Wilder. Quando a serie nao traz barras de outra
+// escala - que e o caso normal - o valor devolvido e o mesmo de antes.
+//==================================================
+#define ATR_SAN_REF_HALF        10     // meia-janela: 21 fechos em volta da barra
+#define ATR_SAN_REF_HI_FAC       4.0   // high > mediana local * 4 => outra escala
+#define ATR_SAN_REF_LO_FAC       0.25  // low  < mediana local * 0.25 => outra escala
+
+// Mediana de um vetor de doubles (ordena in-place; n <= 2*half+1).
+double ATRMedianaDe(double &v[], const int n)
+{
+   if(n <= 0)
+      return 0.0;
+
+   for(int a = 1; a < n; a++)
+     {
+      double chave = v[a];
+      int b = a - 1;
+
+      while(b >= 0 && v[b] > chave)
+        {
+         v[b + 1] = v[b];
+         b--;
+        }
+
+      v[b + 1] = chave;
+     }
+
+   if(n % 2 == 1)
+      return v[n / 2];
+
+   return 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
+
+// Referencia LOCAL da barra i: mediana aparada dos fechos da vizinhanca.
+// A primeira mediana e bruta; a segunda corre so sobre os valores que caem na
+// banda HI_FAC/LO_FAC em volta dela, o que a torna resistente a um bloco
+// contiguo de barras de outra escala (o USDBRL trazia 7 seguidas).
+double ATRRefLocal(const MqlRates &rates[], const int i, const int copied, const int half)
+{
+   double buf[];
+   int n = 0;
+   int ini = MathMax(0, i - half);
+   int fim = MathMin(copied - 1, i + half);
+
+   if(fim < ini)
+      return 0.0;
+
+   ArrayResize(buf, fim - ini + 1);
+
+   for(int k = ini; k <= fim; k++)
+     {
+      if(rates[k].close <= 0.0)
+         continue;
+
+      buf[n] = rates[k].close;
+      n++;
+     }
+
+   if(n <= 0)
+      return 0.0;
+
+   double med0 = ATRMedianaDe(buf, n);
+
+   if(med0 <= 0.0)
+      return 0.0;
+
+   double loRef = med0 * ATR_SAN_REF_LO_FAC;
+   double hiRef = med0 * ATR_SAN_REF_HI_FAC;
+   int m = 0;
+
+   for(int k = 0; k < n; k++)
+     {
+      if(buf[k] < loRef || buf[k] > hiRef)
+         continue;
+
+      buf[m] = buf[k];
+      m++;
+     }
+
+   if(m <= 0)
+      return 0.0;
+
+   return ATRMedianaDe(buf, m);
+}
+
 // ATR da propria serie do simbolo: True Range + suavizacao de Wilder.
 // Nao usa handle, logo nao pode ficar ligado a serie de outro instrumento.
 double ATRFromRates(string symbol, ENUM_TIMEFRAMES tf, int period)
@@ -503,21 +629,50 @@ double ATRFromRates(string symbol, ENUM_TIMEFRAMES tf, int period)
    if(refSaneio <= 0.0)
       refSaneio = rates[copied - 1].close;
 
+   // P1.3671: loSaneio/hiSaneio ficam como referencia de DIAGNOSTICO apenas -
+   // a decisao de descarte passa a ser LOCAL, pela vizinhanca (ATRRefLocal).
    double loSaneio = refSaneio * (1.0 - ATR_SERIE_TOL_PCT / 100.0);
    double hiSaneio = refSaneio * (1.0 + ATR_SERIE_TOL_PCT / 100.0);
 
    int sanas = 0;
    int descartadas = 0;
+   int dentroBandaAntiga = 0;
+
+   //--- PASSAGEM 1: julga cada barra contra a vizinhanca ORIGINAL. O
+   // julgamento corre antes de qualquer compactacao, para que a mediana local
+   // nunca leia posicoes ja reescritas pelo proprio saneamento.
+   bool manter[];
+   ArrayResize(manter, copied);
+
+   for(int i = 0; i < copied; i++)
+      manter[i] = false;
 
    for(int i = 0; i < copied; i++)
      {
-      if(rates[i].high < loSaneio || rates[i].low > hiSaneio ||
-         rates[i].close < loSaneio || rates[i].close > hiSaneio ||
+      if(rates[i].high >= loSaneio && rates[i].low <= hiSaneio &&
+         rates[i].close >= loSaneio && rates[i].close <= hiSaneio)
+         dentroBandaAntiga++;
+
+      double refLocal = ATRRefLocal(rates, i, copied, ATR_SAN_REF_HALF);
+
+      if(refLocal <= 0.0 ||
+         rates[i].high <= 0.0 || rates[i].low <= 0.0 || rates[i].close <= 0.0 ||
+         rates[i].high > refLocal * ATR_SAN_REF_HI_FAC ||
+         rates[i].low  < refLocal * ATR_SAN_REF_LO_FAC ||
          rates[i].high < rates[i].low)
         {
          descartadas++;
          continue;
         }
+
+      manter[i] = true;
+     }
+
+   //--- PASSAGEM 2: compacta preservando a ordem cronologica, como antes.
+   for(int i = 0; i < copied; i++)
+     {
+      if(!manter[i])
+         continue;
 
       rates[sanas].high  = rates[i].high;
       rates[sanas].low   = rates[i].low;
@@ -530,6 +685,8 @@ double ATRFromRates(string symbol, ENUM_TIMEFRAMES tf, int period)
       if(AccountLogGatePodeImprimir("atr_barras_saneadas_" + symbol + "_" + IntegerToString((long)__DATETIME__), 3600))
          Print("[ATR] BARRAS SANEADAS | ", symbol,
                " | descartadas=", IntegerToString(descartadas), " de ", IntegerToString(copied),
+               " | criterio=LOCAL | janela=", IntegerToString(2 * ATR_SAN_REF_HALF + 1),
+               " | naBandaAntiga=", IntegerToString(dentroBandaAntiga),
                " | precoRef=", DoubleToString(refSaneio, 5),
                " | grafico=", _Symbol);
      }
@@ -1376,6 +1533,105 @@ bool IsNormalVolatility()
    );
 
 }
+
+
+
+//==================================================
+// v1.2.261 (02/12/2026) - P1.3691: PRE-AQUECIMENTO DO ATR NO OnInit
+//
+// MEDIDO no journal das 13:09-14:45 de 02/12/2026 (build v1.2.260, 12
+// graficos M5): o primeiro ciclo depois de cada reload decide com ATR a
+// zero, porque o handle nasce dentro do OnTick e o MT5 calcula de forma
+// assincrona. GetATR devolve 0.0, MarketVolatilityPercent devolve -1 e
+// IsGoodMarket responde false - a instancia paga o aquecimento em
+// [VALIDATION] BLOCK, que parece veto de mercado e nao e.
+// Esta funcao NAO decide nada: cria o handle e forca a primeira leitura no
+// OnInit, quando ainda nao ha sinal nenhum a avaliar, para o OnTick
+// encontrar a serie ja quente. A espera e limitada por simbolo (250 ms) e
+// por orcamento total, e o simbolo do grafico vai primeiro.
+// Nenhum limite, lote, alvo, stop, spread, preco, RR, regra de entrada ou
+// de saida, ou parametro de risco e tocado.
+//==================================================
+int ATRPreWarmSymbols(string listaCsv, int orcamentoMs = 3000)
+  {
+   // No tester o aquecimento so alongaria cada passe; a producao e o alvo.
+   if(MQLInfoInteger(MQL_TESTER))
+      return 0;
+
+   string alvos[];
+   ArrayResize(alvos, 1);
+   alvos[0] = _Symbol;   // o simbolo desta instancia decide primeiro
+
+   string partes[];
+   int nPartes = StringSplit(listaCsv, ',', partes);
+
+   for(int i = 0; i < nPartes; i++)
+     {
+      string s = partes[i];
+      StringTrimLeft(s);
+      StringTrimRight(s);
+
+      if(StringLen(s) == 0)
+         continue;
+
+      // nome que o broker nao tem nao gasta espera nenhuma
+      if(!SymbolSelect(s, true))
+         continue;
+
+      bool ja = false;
+      for(int j = 0; j < ArraySize(alvos); j++)
+         if(alvos[j] == s)
+           {
+            ja = true;
+            break;
+           }
+
+      if(ja)
+         continue;
+
+      int n = ArraySize(alvos);
+      ArrayResize(alvos, n + 1);
+      alvos[n] = s;
+     }
+
+   int nAlvos    = ArraySize(alvos);
+   int comHandle = 0;
+   int comLeitura = 0;
+   int semSerie  = 0;
+   ulong t0      = GetTickCount();
+
+   for(int i = 0; i < nAlvos; i++)
+     {
+      // orcamento: o OnInit nunca fica refem de um simbolo lento
+      if((int)(GetTickCount() - t0) > orcamentoMs)
+         break;
+
+      string sym = alvos[i];
+
+      if(!XAI_WaitSeriesReady(sym, (ENUM_TIMEFRAMES)Period(), 250))
+        {
+         semSerie++;
+         continue;
+        }
+
+      if(ATRSymbolHandle(sym) != INVALID_HANDLE)
+         comHandle++;
+
+      // a primeira leitura forca o CopyBuffer; sem barras o getter devolve
+      // 0.0 e o ramo de aquecimento fica publicado como sempre
+      if(GetATR(sym) > 0.0)
+         comLeitura++;
+     }
+
+   Print("[ATR] PRE-AQUECIMENTO | grafico=", _Symbol,
+         " | alvos=", nAlvos,
+         " | serie_pronta=", nAlvos - semSerie,
+         " | com_handle=", comHandle,
+         " | com_leitura=", comLeitura,
+         " | ms=", (int)(GetTickCount() - t0));
+
+   return comLeitura;
+  }
 
 
 

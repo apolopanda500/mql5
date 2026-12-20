@@ -206,6 +206,183 @@ void ReleaseSignalHandles()
 // vela anterior, para o [SIGNAL] NEUTRO continuar a publicar os mesmos dois
 // numeros.
 //==================================================
+//==================================================
+// v1.2.266 - P1.3701 (06/12/2026): REFERENCIA LOCAL DO SANEAMENTO
+//
+// A banda global (bid*[0.75,1.25]) saiu do saneamento da serie de fechos.
+// O que se testa agora e CONTINUIDADE: cada fecho e comparado com a mediana
+// aparada da sua vizinhanca e so e descartado se estiver noutra escala
+// (acima de 4x ou abaixo de 0,25x a referencia). Assim, historia legitima de
+// uma queda forte deixa de ser marcada como impossivel, e um bloco contiguo
+// corrompido (o caso USDBRL de 10/11: 7 barras seguidas de 89657 numa serie
+// de 5.62) continua a ser apanhado, porque a mediana de 21 fechos absorve
+// ate 10 barras mas, e por isso que se apara em duas passagens, um bloco do
+// tamanho do miolo nao desloca a referencia.
+//==================================================
+#define SIG_EMA_REF_HALF    10     // meia-janela: 21 fechos em volta da barra
+#define SIG_EMA_REF_HI_FAC  4.0    // fecho > mediana local * 4 => outra escala
+#define SIG_EMA_REF_LO_FAC  0.25   // fecho < mediana local * 0.25 => outra escala
+
+// Mediana in-place sobre copia local (nao toca no array do chamador).
+double SignalEmaMedianaDe(double &v[], const int n)
+{
+   if(n <= 0)
+      return(0.0);
+
+   double a[];
+   ArrayResize(a, n);
+
+   for(int i = 0; i < n; i++)
+      a[i] = v[i];
+
+   for(int i = 1; i < n; i++)
+     {
+      double x = a[i];
+      int j = i - 1;
+
+      while(j >= 0 && a[j] > x)
+        {
+         a[j + 1] = a[j];
+         j--;
+        }
+
+      a[j + 1] = x;
+     }
+
+   if((n % 2) == 1)
+      return(a[n / 2]);
+
+   return(0.5 * (a[n / 2 - 1] + a[n / 2]));
+}
+
+// Referencia local em duas passagens: mediana bruta, apara os extremos de
+// outra escala, mediana das que ficaram.
+double SignalEmaRefLocal(double &fechos[], const int i, const int n, const int half)
+{
+   if(half <= 0 || n <= 0)
+      return(0.0);
+
+   int ini = i - half;
+   int fim = i + half;
+
+   if(ini < 0)
+      ini = 0;
+
+   if(fim > n - 1)
+      fim = n - 1;
+
+   int m = fim - ini + 1;
+
+   if(m <= 0)
+      return(0.0);
+
+   double buf[];
+   ArrayResize(buf, m);
+
+   int cnt = 0;
+
+   for(int k = ini; k <= fim; k++)
+      if(fechos[k] > 0.0)
+        {
+         buf[cnt] = fechos[k];
+         cnt++;
+        }
+
+   if(cnt <= 0)
+      return(0.0);
+
+   double med0  = SignalEmaMedianaDe(buf, cnt);
+   double loRef = med0 * SIG_EMA_REF_LO_FAC;
+   double hiRef = med0 * SIG_EMA_REF_HI_FAC;
+   int    m2    = 0;
+
+   for(int k = 0; k < cnt; k++)
+      if(buf[k] >= loRef && buf[k] <= hiRef)
+        {
+         buf[m2] = buf[k];
+         m2++;
+        }
+
+   if(m2 <= 0)
+      return(med0);
+
+   return(SignalEmaMedianaDe(buf, m2));
+}
+
+//==================================================
+// v1.2.267 - P1.3736 (06/12/2026): D2' = B + A ALARGADA
+//
+// A guarda D2 (v1.2.192, P1.3515) recusava qualquer EMA a mais de 25% do bid
+// do proprio simbolo. MEDIDO em 06/12 as 18:17 com Scripts/delta_d2_measure.mq5,
+// 56 series (7 simbolos x 4 timeframes x 2 periodos, 21 616 barras):
+//   - a guarda A (25% contra o bid) recusou 1 757 barras (8,1%) e deixou 14
+//     das 56 series SEM LEITURA na ultima barra, todas em cripto D1/H4;
+//   - a guarda B (EMA contra a mediana da PROPRIA janela, banda [0,25x, 4x])
+//     recusou 0 barras - sozinha nao ve nada;
+//   - as duas apanham 56/56 injeccoes de um bloco contiguo de 7 barras x1000.
+// B sozinha seria CEGA a um erro de escala da janela inteira, porque
+//   EMA(k*c) / med(k*c) = k*EMA(c) / k*med(c) = EMA(c) / med(c).
+// E exactamente o caso do buffer 0-100 do P1.3515 (EMA200=0.00 com o preco a
+// 4 000). Por isso ficam AS DUAS frentes, com a frente do bid ALARGADA de 25%
+// para 4x: o pior desvio legitimo medido na amostra e 66% (DOGEUSD D1 p200),
+// logo 4x deixa margem de 6x e ainda apanha o erro de 100x.
+//==================================================
+#define SIG_EMA_LIXO_MED_LO_FAC 0.25   // EMA < 0,25x mediana da janela => outra escala
+#define SIG_EMA_LIXO_MED_HI_FAC 4.0    // EMA > 4x mediana da janela => outra escala
+#define SIG_EMA_LIXO_BID_FAC    4.0    // EMA a mais de 4x do bid => outra escala
+
+// Mediana da fatia [ini, ini+qtd-1] de um array em ordem cronologica (mais
+// antigo -> mais novo) ou em ordem serie (indice 0 = mais novo) - a mediana
+// nao depende da ordem. Ignora valores <= 0.0; devolve 0.0 se nao sobrar
+// nenhum. Nao toca no array do chamador.
+double SignalEmaMedianaFatia(double &v[], const int ini, const int qtd)
+{
+   if(qtd <= 0 || ini < 0)
+      return(0.0);
+
+   int total = ArraySize(v);
+
+   if(ini + qtd > total)
+      return(0.0);
+
+   double buf[];
+   ArrayResize(buf, qtd);
+
+   int cnt = 0;
+
+   for(int k = ini; k < ini + qtd; k++)
+      if(v[k] > 0.0)
+        {
+         buf[cnt] = v[k];
+         cnt++;
+        }
+
+   if(cnt <= 0)
+      return(0.0);
+
+   return(SignalEmaMedianaDe(buf, cnt));
+}
+
+// D2': uma EMA de preco e lixo quando (1) nao e positiva, (2) esta noutra
+// escala face a mediana da propria janela, ou (3) esta a mais de 4x do bid.
+// (2) apanha blocos contiguos corrompidos; (3) apanha erro de escala da
+// janela inteira (o caso do buffer 0-100 do P1.3515). Nenhum dos dois e
+// dispensavel - ver a prova algebrica na nota acima.
+bool SignalEmaLixo(const double ema, const double bidRef, const double medJanela)
+{
+   if(ema <= 0.0)
+      return(true);
+
+   if(medJanela > 0.0 &&
+      (ema < medJanela * SIG_EMA_LIXO_MED_LO_FAC || ema > medJanela * SIG_EMA_LIXO_MED_HI_FAC))
+      return(true);
+
+   if(bidRef > 0.0 && (MathAbs(ema - bidRef) / bidRef) > SIG_EMA_LIXO_BID_FAC)
+      return(true);
+
+   return(false);
+}
+
 bool SignalEmaFromCloses(const string symbol, const ENUM_TIMEFRAMES periodo,
                          const int janela, const double bidRef,
                          double &vBar1, double &vBar2)
@@ -295,17 +472,45 @@ bool SignalEmaFromCloses(const string symbol, const ENUM_TIMEFRAMES periodo,
    // ficam, em ordem cronologica. Nada e inventado: se sobrarem menos de
    // 'janela + 3' barras sas, o simbolo continua SEM LEITURA e a recusa diz
    // quantas sobraram. As barras descartadas passam a ser publicadas.
-   double lo = bidRef * 0.75;
-   double hi = bidRef * 1.25;
+   //
+   // v1.2.266 - P1.3735 (06/12/2026): A BANDA GLOBAL SAIU.
+   //
+   // MEDIDO com a sonda Scripts/delta_sigcore_measure.mq5 as 17:41 de 06/12,
+   // 40 series crypto: a banda de 25% contra o bid de AGORA descartava 10 938
+   // fechos e o criterio local descartava ZERO. Em BTCUSD H1 a EMA200 ficava
+   // com 105 de 810 fechos e passava a SEM LEITURA; em BTCUSD H4 a EMA50
+   // ficava com 26 de 210. Pior: em ETHUSD D1 a EMA50 saia 1664.86, a 14.65%
+   // do bid, e PASSAVA a guarda final - quando a serie inteira da 1931.54, a
+   // 33.01% (+16%). A banda cortava a cauda antiga, a EMA era reconstruida so
+   // com o recente e ficava plausivel e ERRADA, em vez de mude. GOLD, como
+   // controlo, tem 0 descartes em todas as series intraday.
+   //
+   // Passa a julgar cada fecho contra a VIZINHANCA (mediana aparada em duas
+   // passagens, 21 fechos), a mesma forma ja em vigor em
+   // Indicators/VolatilityFilter.mqh desde o P1.3671. Julga sobre a serie
+   // ORIGINAL com um array 'manter[]' e so compacta no fim - a compactacao
+   // in-place contaminaria a mediana das barras seguintes. A guarda final
+   // contra o bid (v1.2.192) NAO foi tocada: e o D2, mede-se a parte.
+   // v1.2.266 - P1.3701: criterio LOCAL em duas passagens (ver nota acima).
    int sanas = 0;
    int descartadas = 0;
    int primeiroMau = -1;
    int ultimoMau = -1;
    string exemplos = "";
 
+   bool manter[];
+   ArrayResize(manter, copiadas);
+
+   for(int c = 0; c < copiadas; c++)
+      manter[c] = false;
+
    for(int c = 0; c < copiadas; c++)
      {
-      if(fechos[c] < lo || fechos[c] > hi)
+      double refLocal = SignalEmaRefLocal(fechos, c, copiadas, SIG_EMA_REF_HALF);
+
+      if(fechos[c] <= 0.0 || refLocal <= 0.0 ||
+         fechos[c] < refLocal * SIG_EMA_REF_LO_FAC ||
+         fechos[c] > refLocal * SIG_EMA_REF_HI_FAC)
         {
          descartadas++;
 
@@ -319,6 +524,14 @@ bool SignalEmaFromCloses(const string symbol, const ENUM_TIMEFRAMES periodo,
 
          continue;
         }
+
+      manter[c] = true;
+     }
+
+   for(int c = 0; c < copiadas; c++)
+     {
+      if(!manter[c])
+         continue;
 
       fechos[sanas] = fechos[c];
       sanas++;
@@ -367,16 +580,31 @@ bool SignalEmaFromCloses(const string symbol, const ENUM_TIMEFRAMES periodo,
       ema0 = fechos[c] * k + ema0 * (1.0 - k);
      }
 
-   // A mesma banda de 25% da guarda: uma EMA de preco tem de estar perto do
-   // bid do proprio simbolo. Se nem os fechos passarem, nao ha leitura.
-   if(ema1 <= 0.0 || ema2 <= 0.0 || (MathAbs(ema1 - bidRef) / bidRef) > 0.25)
+   // v1.2.267 - P1.3736 (06/12/2026): D2' = B + A ALARGADA.
+   //
+   // A guarda deixou de ser "25% do bid" e passou a ser SignalEmaLixo():
+   //   (1) EMA nao positiva -> lixo;
+   //   (2) EMA fora de [0,25x ; 4x] a MEDIANA da propria janela -> lixo;
+   //   (3) EMA a mais de 4x do bid do proprio simbolo -> lixo.
+   // A mediana e calculada sobre os fechos SANEADOS que alimentaram esta EMA
+   // (D1/P1.3735), por isso mede a mesma janela que o alisamento usou.
+   double medJanela = SignalEmaMedianaFatia(fechos, sanas - janela, janela);
+   double devBid    = (bidRef > 0.0)    ? (MathAbs(ema1 - bidRef) / bidRef) : 0.0;
+   double devMed    = (medJanela > 0.0) ? (MathAbs(ema1 - medJanela) / medJanela) : 0.0;
+
+   if(ema2 <= 0.0 ||
+      SignalEmaLixo(ema1, bidRef, medJanela) ||
+      SignalEmaLixo(ema2, bidRef, medJanela))
      {
       if(AccountLogGatePodeImprimir("sigemaclos_banda_" + symbol, 600))
          Print("[SIGNAL] EMA FECHOS RECUSADA | ", symbol, " | quem mediu=", _Symbol,
-               " | fora da banda de 25% | ema1=", DoubleToString(ema1, _Digits),
+               " | fora da banda local | ema1=", DoubleToString(ema1, _Digits),
                " | ema2=", DoubleToString(ema2, _Digits),
                " | bid=", DoubleToString(bidRef, _Digits),
-               " | janela=", janela, " | copiadas=", copiadas,
+               " | mediana=", DoubleToString(medJanela, _Digits),
+               " | desvio_bid%=", DoubleToString(devBid * 100.0, 2),
+               " | desvio_med%=", DoubleToString(devMed * 100.0, 2),
+               " | janela=", janela, " | sanas=", sanas, " | copiadas=", copiadas,
                " | periodo=", (int)tfFechos);
 
       return(false);
@@ -630,8 +858,27 @@ int GetSignal(string symbol)
 
       if(bidRef > 0.0)
       {
-         bool fastLixo = (fast[1] <= 0.0 || (MathAbs(fast[1] - bidRef) / bidRef) > 0.25);
-         bool slowLixo = (slow[1] <= 0.0 || (MathAbs(slow[1] - bidRef) / bidRef) > 0.25);
+         // D2' (P1.3736): mediana da janela de cada EMA, calculada UMA vez a
+         // partir dos fechos reais do simbolo. Serve a guarda inicial E ao
+         // re-check dos handles temporarios. O teste do bid passa a ter a
+         // folga de 4x; a mediana cobre o bloco contiguo corrompido.
+         double medFast = 0.0;
+         double medSlow = 0.0;
+         int    janMax  = (FastEMA > SlowEMA) ? FastEMA : SlowEMA;
+         double closesGuard[];
+
+         ArraySetAsSeries(closesGuard, true);
+
+         int copiouGuard = CopyClose(symbol, PERIOD_CURRENT, 0, janMax, closesGuard);
+
+         if(copiouGuard >= FastEMA)
+            medFast = SignalEmaMedianaFatia(closesGuard, 0, FastEMA);
+
+         if(copiouGuard >= SlowEMA)
+            medSlow = SignalEmaMedianaFatia(closesGuard, 0, SlowEMA);
+
+         bool fastLixo = SignalEmaLixo(fast[1], bidRef, medFast);
+         bool slowLixo = SignalEmaLixo(slow[1], bidRef, medSlow);
 
          if(fastLixo || slowLixo)
          {
@@ -655,9 +902,8 @@ int GetSignal(string symbol)
 
                if(CopyBuffer(hFastTmp, 0, 0, 3, fTmp) > 0 &&
                   CopyBuffer(hSlowTmp, 0, 0, 3, sTmp) > 0 &&
-                  fTmp[1] > 0.0 && sTmp[1] > 0.0 &&
-                  (MathAbs(fTmp[1] - bidRef) / bidRef) <= 0.25 &&
-                  (MathAbs(sTmp[1] - bidRef) / bidRef) <= 0.25)
+                  !SignalEmaLixo(fTmp[1], bidRef, medFast) &&
+                  !SignalEmaLixo(sTmp[1], bidRef, medSlow))
                {
                   fast[1] = fTmp[1];
                   fast[2] = fTmp[2];
@@ -727,6 +973,38 @@ int GetSignal(string symbol)
       sinalLocal = 1;
    else if(fast[1]<slow[1] && rsi[1]>RSIPullbackSell && rsi[1]<rsi[2])
       sinalLocal = -1;
+
+   //------------------------------------------------------------------
+   // v1.2.274 (07/12/2026) - P1.3754 / DELTA
+   // A ZONA MORTA ENTRE OS DOIS NIVEIS FECHAVA O FUNIL.
+   // MEDIDO em 07/12/2026 no journal da conta 391773676:
+   //   [SCANNER] RESUMO | visitas=3679 | sinais=0 | trades=0 | NoSignal=3679
+   // A regra acima e de PULLBACK FUNDO: com a tendencia de baixa
+   // (EMA50 64985.21 < EMA200 68660.28) o BUY e impossivel por construcao e
+   // o SELL exige RSI>55. Um RSI a descer DENTRO de 45..55 nao satisfaz
+   // nenhum dos dois lados, e e nessa banda que o RSI passa a maior parte do
+   // tempo - logo o EA fica sem sinal para sempre. A regra acima fica
+   // INTACTA. Acrescenta-se um segundo gatilho de CONTINUACAO DE TENDENCIA:
+   // a direccao vem da tendencia e o gatilho vem da viragem do RSI em torno
+   // do MEIO da banda configurada (50.0 com 45/55). Continua a exigir
+   // tendencia a favor E RSI a virar, em lados opostos, e a confirmacao M15
+   // (v1.2.244) continua a ser exigida para as duas regras, abaixo.
+   //------------------------------------------------------------------
+   if(sinalLocal == 0)
+     {
+      double rsiMeio = (RSIPullbackBuy + RSIPullbackSell) * 0.5;
+
+      // v1.2.337 (14/12/2026) - a continuacao passa a seguir a DIRECAO da tendencia:
+      // BUY com RSI ACIMA do meio e a subir; SELL com RSI ABAIXO do meio e a descer.
+      // MEDIDO em 14/12/2026 (conta 1302510369): com tendencia BAIXA e RSI a cair
+      // para 36.85 (BTCUSD) e 27.36 (ETHUSD), a regra anterior exigia RSI>50 para
+      // vender e nao gerava lado nenhum - 0 BUY / 0 SELL no dia inteiro.
+      // A regra de PULLBACK acima continua intacta; nada de risco foi alterado.
+      if(fast[1]>slow[1] && rsi[1]>rsiMeio && rsi[1]>rsi[2])
+         sinalLocal = 1;
+      else if(fast[1]<slow[1] && rsi[1]<rsiMeio && rsi[1]<rsi[2])
+         sinalLocal = -1;
+     }
 
    // v1.2.244 (25/11/2026) - P1.3675: O SINAL PASSA A PEDIR A MESMA CONFIRMACAO
    // QUE O VALIDADOR VAI EXIGIR (M15).
@@ -862,8 +1140,8 @@ int GetSignal(string symbol)
             " EMA200=", DoubleToString(slow[1], dg),
             " | RSI[1]=", DoubleToString(rsi[1], 2),
             " RSI[2]=", DoubleToString(rsi[2], 2),
-            " | pede: BUY RSI<", DoubleToString(RSIPullbackBuy, 1), " e a subir",
-            " | SELL RSI>", DoubleToString(RSIPullbackSell, 1), " e a descer");
+            " | pede: BUY RSI<", DoubleToString(RSIPullbackBuy, 1), " e a subir (pullback) ou RSI>", DoubleToString((RSIPullbackBuy+RSIPullbackSell)*0.5, 1), " e a subir (continuacao)",
+            " | SELL RSI>", DoubleToString(RSIPullbackSell, 1), " e a descer (pullback) ou RSI<", DoubleToString((RSIPullbackBuy+RSIPullbackSell)*0.5, 1), " e a descer (continuacao)");
      }
 
    return 0;

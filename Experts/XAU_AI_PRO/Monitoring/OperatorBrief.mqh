@@ -5,6 +5,7 @@
 #include "../Core/Config.mqh"
 #include "../Core/TradePipeline.mqh"
 #include "../AI/AIConnector.mqh"
+#include "../Core/TradeGate.mqh"
 
 //==================================================
 // RESUMO PARA O OPERADOR (29/10/2026)
@@ -151,6 +152,64 @@ void OperatorBriefWinRate(int &wins, int &losses, double &pct)
       pct = (double)wins / (double)fechados * 100.0;
 }
 
+//------------------------------------------------------------------
+// ENTRADAS DE HOJE MEDIDAS NA CONTA (nao por instancia)
+//
+// MEDIDO em 10/12/2026: o [RESUMO] publicava "entradas_hoje(conta)=N" com
+// o contador TradesToday da PROPRIA instancia (XAU_AI_PRO.mq5, incrementado
+// em DEAL_ENTRY_IN e restaurado do ficheiro de sessao). Duas instancias da
+// MESMA conta publicaram valores diferentes no mesmo minuto:
+//   21:52:47 ETHUSD -> entradas_hoje(conta)=1
+//   21:57:46 BTCUSD -> entradas_hoje(conta)=0
+// O rotulo dizia "conta" e o numero era da instancia: uma frase que se
+// contradiz com a instancia ao lado.
+//
+// Aqui a contagem passa a ser MEDIDA no historico da conta: todos os deals
+// DEAL_ENTRY_IN com simbolo operavel desde o inicio do dia do SERVIDOR
+// (mesma fronteira de LucroRealizadoHojeUSD, Core/Config.mqh), sem filtro
+// de magic - logo inclui as entradas do EA e as manuais, que e o que
+// "entradas_hoje(conta)" promete. Devolve -1 quando o historico nao pode
+// ser lido, para o chamador dizer que nao mediu em vez de inventar 0.
+//
+// Nao decide nada: e leitura de historico e texto de journal.
+//------------------------------------------------------------------
+int OperatorBriefEntriesToday()
+{
+   MqlDateTime dt;
+   TimeToStruct(TimeCurrent(), dt);
+   dt.hour = 0;
+   dt.min  = 0;
+   dt.sec  = 0;
+   datetime inicio = StructToTime(dt);
+
+   if(!HistorySelect(inicio, TimeCurrent() + 60))
+      return -1;
+
+   int total    = HistoryDealsTotal();
+   int entradas = 0;
+
+   for(int i = 0; i < total; i++)
+   {
+      ulong ticket = HistoryDealGetTicket(i);
+
+      if(ticket == 0)
+         continue;
+
+      if((int)HistoryDealGetInteger(ticket, DEAL_ENTRY) != DEAL_ENTRY_IN)
+         continue;
+
+      // Deposito/saque/credito nao tem simbolo operavel: nao e entrada.
+      if(HistoryDealGetString(ticket, DEAL_SYMBOL) == "")
+         continue;
+
+      entradas++;
+   }
+
+   return entradas;
+}
+
+//--------------------------------------------------
+
 void OperatorBriefTick(int tradesToday)
 {
    if(!EnableOperatorBrief || OperatorBriefSeconds <= 0)
@@ -176,6 +235,14 @@ void OperatorBriefTick(int tradesToday)
    //---------------- CONTAGEM DE POSICOES ----------------
    int    eaPositions     = 0;
    int    manualPositions = 0;
+   // v1.2.320 build 11/12/2026 - P1.3815: "manual" contava posicoes de OUTRA
+   // instancia do proprio EA. MEDIDO em 11/12/2026 05:31:06: o [RESUMO] do
+   // ETHUSD publicou "posicoes: 0 EA + 2 manual" quando a conta tinha UMA
+   // manual (ETHUSD 0.02, reason=Client) e UMA do outro EA (BTCUSD 0.01,
+   // magic 2026003). O contador somava em "manual" tudo o que nao tinha o
+   // magic DESTA instancia. Passa a haver tres baldes: EA (magic desta
+   // instancia), manual (magic 0) e outro EA (magic de outra instancia).
+   int    otherEaPositions = 0;
    double eaFloating      = 0.0;
 
    for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -195,7 +262,17 @@ void OperatorBriefTick(int tradesToday)
          eaFloating += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
       }
       else
-         manualPositions++;
+         {
+            // magic 0 = aberta por mao (reason=Client). Magic diferente e de
+            // OUTRA instancia do EA, nao e manual: chamar-lhe manual afirmava
+            // uma origem que o terminal desmente no campo reason.
+            long otherMagic = (long)PositionGetInteger(POSITION_MAGIC);
+
+            if(otherMagic == 0)
+               manualPositions++;
+            else
+               otherEaPositions++;
+         }
    }
 
    //---------------- LINHA 1: ESTADO ----------------
@@ -212,8 +289,14 @@ void OperatorBriefTick(int tradesToday)
    // limitada por DailyProfitTargetMaxUsd=40.0) e o -154% e' a distancia a
    // essa meta, nao a violacao de um limite. Nenhum numero muda e nenhuma
    // regra de risco e' tocada: o rotulo passa a dizer de que numero fala.
-   string diaTxt = StringFormat("%+.2f de %.2f USD (%.0f%% da meta diaria)",
-                                realizado, meta, pctMeta);
+   // v1.2.286 (09/12/2026) - P1.3779: O REALIZADO E DO MAGIC, A META E DA CONTA.
+   // LucroRealizadoHojeUSD() filtra DEAL_MAGIC; DailyTargetEffectiveUsd() le o
+   // saldo da CONTA. Sem dizer o escopo, dois graficos com magics diferentes
+   // publicam "dia fechado" diferente no mesmo minuto (medido 08/12 23:30:
+   // +0.52 no ETHUSD/SOLUSD magic 2026001 e +0.00 no BTCUSD magic 2026003) e
+   // parece que um deles mente. O rotulo passa a nomear os dois escopos.
+   string diaTxt = StringFormat("%+.2f de %.2f USD (%.0f%% da meta da conta) [magic %I64d]",
+                                realizado, meta, pctMeta, (long)MagicNumber);
 
    // v1.2.239 (24/11/2026) - P1.3670: IMPRIMIR O RESUMO NAO ELEGE DONO.
    // MEDIDO em 24/11/2026 23:12:24: dois graficos publicaram master=SIM no
@@ -222,7 +305,17 @@ void OperatorBriefTick(int tradesToday)
    // renova o batimento - ou seja, imprimir o [RESUMO] tambem elegia dono.
    // O [RESUMO] e LEITURA: passa a ler o dono publicado e nao toca no bastao.
    ulong donoPipeline = PipelineMasterChart();
-   string master = (!EnablePipelineMasterGuard) ? "SIM (guarda OFF)" : ((donoPipeline == (ulong)ChartID()) ? "SIM" : "STANDBY");
+   // v1.2.286 (09/12/2026) - P1.3779: "master=SIM (guarda OFF)" lia-se como
+   // "esta instancia foi eleita dona" quando nao ha eleicao nenhuma. Com
+   // EnablePipelineMasterGuard=false, PipelineIsMaster() (Core/TradePipeline.mqh)
+   // devolve TRUE a todas as instancias: todas correm o pipeline e todas gerem
+   // as posicoes do magic. MEDIDO 08/12/2026 23:20-23:35: os tres graficos
+   // (BTCUSD, ETHUSD, SOLUSD) imprimiam "master=SIM (guarda OFF)" no mesmo
+   // minuto, cada um a declarar-se dono do pipeline. Com o guarda desligado o
+   // rotulo passa a dizer que nao ha dono eleito.
+   string master = (!EnablePipelineMasterGuard)
+                   ? "N/A (guarda OFF: nenhuma eleicao)"
+                   : ((donoPipeline == (ulong)ChartID()) ? "SIM" : "STANDBY");
 
    // P1.102: AI_Symbol/AI_Signal sao um slot unico e o pipeline do master
    // percorre 11 simbolos por volta; o [RESUMO] mostrava o estado do ULTIMO
@@ -243,6 +336,14 @@ void OperatorBriefTick(int tradesToday)
       // parado com o broker em baixo, dava idade errada por +/- 18000 s.
       if(aiWhen > 0 && AIClockRelogio() >= aiWhen)
          ai += " (ha " + IntegerToString((int)(AIClockRelogio() - aiWhen)) + "s)";
+
+      // v1.2.336 (13/12/2026) P1.3853: a idade acima passou a ser a do DADO
+      // (mtime do ficheiro local, quando o JSON nao traz timestamp proprio).
+      // Quando passa do limite, a linha diz isso em vez de deixar o operador
+      // ler um estado velho como fresco: MEDIDO 13/12/2026 19:12 no BTCUSD,
+      // o dado era de 15:51 e o [RESUMO] publicava "(ha 18s)" a cada ciclo.
+      if(MaxPredictionAgeSec > 0 && (long)(AIClockRelogio() - aiWhen) > (long)MaxPredictionAgeSec)
+         ai += " CONGELADO (limite " + IntegerToString(MaxPredictionAgeSec) + "s)";
    }
    else if(AI_Signal != "")
       ai = AI_Signal + " " + DoubleToString(AI_Confidence, 1) + "%"
@@ -263,15 +364,24 @@ void OperatorBriefTick(int tradesToday)
                    ? " | banca " + GrowthTierName(GrowthTier()) + " = arma " + DoubleToString(GrowthTierArmUsd(), 2) + " / garante " + DoubleToString(GrowthTierLockUsd(), 2) + " USD ACIMA da entrada"
                    : "")) +
                (GrowthLockProfitActive()
-                ? " | trava de lucro: arma em " + DoubleToString(GrowthLockProfitTriggerUsd, 2) +
-                  " USD, garante " + DoubleToString(GrowthLockProfitGuaranteeUsd, 2) +
-                  " USD ACIMA da entrada, alvo sobe para " + DoubleToString(GrowthLockProfitExtendUsd, 2) + " USD"
+                ? " | trava: arma em " + DoubleToString(GrowthLockProfitTriggerUsd, 2) +
+                  " (garante " + DoubleToString(GrowthLockProfitGuaranteeUsd, 2) +
+                  "), alvo sobe para " + DoubleToString(GrowthLockProfitExtendUsd, 2) + " USD"
                 : "") +
-               " | inputs: arma " + DoubleToString(LadderArmUsd, 2) +
-               " / trava " + DoubleToString(LadderLockUsd, 2) +
-               " em " + DoubleToString(LadderLockTriggerUsd, 2) +
-               " / piso " + DoubleToString(LadderTpUsd, 2) + " USD" +
-               " (o fecho em dinheiro vale MAX(piso, TP da entrada))";
+               // v1.2.289 (09/12/2026) - P1.3783: os inputs Ladder* so
+               // governam quando GrowthStopGoverned() e FALSO. Com a banca a
+               // governar, publica-los ao lado dos degraus que mandam lia-se
+               // como se ainda mandassem (foi o que produziu o "TRAVADO: 0.10
+               // garantidos" do P1.3779), e era esse bloco que empurrava a linha
+               // do SOLUSD para o corte silencioso dos 511 caracteres. Passam a
+               // sair apenas quando sao eles que decidem.
+               (!GrowthStopGoverned()
+                ? " | inputs: arma " + DoubleToString(LadderArmUsd, 2) +
+                  " / trava " + DoubleToString(LadderLockUsd, 2) +
+                  " em " + DoubleToString(LadderLockTriggerUsd, 2) +
+                  " / piso " + DoubleToString(LadderTpUsd, 2) + " USD" +
+                  " (fecho = MAX(piso, TP))"
+                : "");
 
    int wrWins=0, wrLosses=0;
    double wrPct=0.0;
@@ -279,17 +389,50 @@ void OperatorBriefTick(int tradesToday)
    // 25/11/2026 (agente delta) - os dois numeros da mesma linha mediam janelas
    // diferentes e por isso se contradiziam: trades= conta o DIA, acerto= conta
    // TODO o historico do magic. O rotulo passa a dizer de que janela fala.
-   string acerto=StringFormat("%.1f%% (%dW/%dL hist)", wrPct, wrWins, wrLosses);
+   // v1.2.284 (08/12/2026) - P1.3771: com ZERO fechados a linha imprimia
+   // "acerto=0.0% (0W/0L hist)", que AFIRMA um resultado medido onde nao ha
+   // amostra nenhuma. MEDIDO 08/12/2026 22:18 no BTCUSD:
+   //   "[RESUMO] ... | trades=3 | acerto=0.0% (0W/0L hist)"
+   // 0W/0L e zero fechados: 0.0% nao tem denominador e o operador le
+   // "0% de acerto" quando a verdade e "ainda nao fechou nada neste simbolo".
+   // Sem fechados o texto passa a dizer que nao ha amostra.
+   string acerto=(wrWins+wrLosses>0)
+                 ? StringFormat("%.1f%% (%dW/%dL hist)", wrPct, wrWins, wrLosses)
+                 : "sem fechados (0W/0L hist)";
+
+   // Entradas do dia medidas na CONTA (todas as instancias e as manuais).
+   // Se o historico nao puder ser lido, o campo diz que nao mediu e mostra
+   // ao lado o contador da instancia, para nunca se ler um 0 inventado.
+   int entradasConta = OperatorBriefEntriesToday();
+
+   string entradasTxt = (entradasConta >= 0)
+                        ? IntegerToString(entradasConta)
+                        : "n/d (historico indisponivel; instancia=" + IntegerToString(tradesToday) + ")";
 
    PrintFormat(
-      "[RESUMO] master=%s | posicoes: %d EA (%+.2f USD) + %d manual | dia fechado: %s | flutuante conta: %+.2f | trades=%d | acerto=%s | IA(" + _Symbol + ")=%s | escada=%s",
+      // v1.2.289 (09/12/2026) - P1.3783: "trades=%d" nao dizia o que mede.
+      // MEDIDO em 09/12/2026 08:22:37: o BTCUSD (magic 2026003) publicou
+      // "trades=5" ao lado de "acerto=sem fechados (0W/0L hist)" - cinco
+      // "trades" com ZERO fechados. TradesToday (XAU_AI_PRO.mq5) e
+      // incrementado em DEAL_ENTRY_IN, isto e conta ENTRADAS, e vive no
+      // ficheiro de estado de sessao, que e por CONTA e por DIA - nao e por
+      // magic e nao e um numero de operacoes fechadas. O rotulo passa a
+      // dizer as duas coisas: entradas e conta.
+      // P1.3804 (v1.2.311): "dia fechado: +0.00 ..." lia-se como o dia da CONTA.
+      // O numero e de LucroRealizadoHojeUSD(), que filtra DEAL_MAGIC, e a meta e da
+      // conta. MEDIDO 09/12/2026 22:28:52: "dia fechado: +0.00 de 113.70 USD (0% da
+      // meta da conta)" ao lado de "entradas_hoje(conta)=5", 40 min depois de o dono
+      // fechar 5 posicoes manuais com -1770,83 USD. O zero era do EA, nao do dia.
+      // O rotulo passa a nomear o dono do numero.
+      "[RESUMO] master=%s | posicoes: %d EA (%+.2f USD) + %d manual + %d outro EA | dia fechado do EA: %s | flutuante conta: %+.2f | entradas_hoje(conta)=%s | acerto=%s | IA(" + _Symbol + ")=%s | escada=%s",
       master,
       eaPositions,
       eaFloating,
       manualPositions,
+      otherEaPositions,
       diaTxt,
       flutuante,
-      tradesToday,
+      entradasTxt,
       acerto,
       ai,
       ladder
@@ -331,41 +474,128 @@ void OperatorBriefTick(int tradesToday)
       // sugeria um risco que nao existe. O degrau passa a dizer o que e.
       // Nao decide nada e nao toca em stop, alvo, lote, spread, preco nem em
       // qualquer regra de entrada ou de saida: muda texto de journal.
-      string step = "escada OFF (break-even em R)";
+      // v1.2.285 (09/12/2026) - P1.3776: "escada OFF (break-even em R)" COM O
+      // BREAK-EVEN DESLIGADO. MEDIDO em 08/12/2026 nos graficos vivos: o BTCUSD
+      // e o ETHUSD estao anexados com EnableMoneyLadder=false E
+      // EnableBreakEven=false, e o journal publicava
+      //   "[RESUMO] #2009411899 ETHUSD SELL 0.18 | ... | escada OFF
+      //    (break-even em R) | stop=sem stop | alvo=10.81 USD (TP)"
+      // O parentetico prometia uma gestao que nao existe: com a escada OFF e o
+      // break-even OFF nada sobe o stop - fica so o SL/TP da ordem (aqui nem SL
+      // havia) e o vigia sem stop. O texto passa a dizer o que esta ligado.
+      // So texto de journal: nao toca em stop, alvo, lote nem regra de saida.
+      string step = EnableBreakEven
+                    ? "escada OFF | break-even em R ACTIVO (sobe o stop)"
+                    : "escada OFF e break-even OFF | nenhum stop sobe (so SL/TP da ordem)";
 
       if(EnableMoneyLadder)
       {
-         // v1.2.222 (23/11/2026) - D-224: abaixo de GrowthStopMinBancaUsd nenhum stop sobe.
-         // 06/12/2026: a trava de lucro do dono (arma em 2.00, garante 0.50,
-         // alvo sobe para 4.00) vale tambem na banca pequena e passa a ser o
-         // texto do retrato quando esta activa.
-         if(GrowthStopGoverned() && !GrowthProtectStopEnabled())
+         // v1.2.286 (09/12/2026) - P1.3779: O RETRATO DA ESCADA PASSA A USAR OS
+         // DEGRAUS EFECTIVOS E A OLHAR PARA O STOP QUE EXISTE.
+         // MEDIDO 08/12/2026 23:30 no grafico SOLUSD (magic 2026001, que gere
+         // TODAS as posicoes desse magic, nao so as do seu simbolo):
+         //   "[RESUMO] #2009411899 ETHUSD SELL 0.18 | flutuante +0.30 USD |
+         //    TRAVADO: 0.10 USD garantidos | stop=sem stop | alvo=10.81 USD"
+         // Tres afirmacoes falsas na MESMA linha: (1) "TRAVADO" com
+         // "stop=sem stop" impresso ao lado, isto e uma garantia que nao existe
+         // no servidor; (2) "0.10 USD" eram os inputs LadderLockUsd e
+         // LadderLockTriggerUsd, mas com banca GRANDE os degraus que
+         // CheckMoneyLadder (Management/MoneyLadder.mqh) usa sao
+         // GrowthTierArmUsd()=5.00 e GrowthTierLockUsd()=0.50; (3) o gatilho
+         // aplicado (0.20) nao era o da escada. Com a trava de lucro activa o
+         // PRIMEIRO gatilho e GrowthLockProfitTriggerUsd (2.00), nao o degrau.
+         // Passa a usar os MESMOS degraus de CheckMoneyLadder e a distinguir
+         // "trava pedida" de "stop na posicao". So texto de journal: nao toca
+         // em stop, alvo, lote, spread nem em qualquer regra de saida.
+         double trigEfetivo = GrowthStopGoverned() ? GrowthTierArmUsd()  : LadderLockTriggerUsd;
+         double lockEfetivo = GrowthStopGoverned() ? GrowthTierLockUsd() : LadderLockUsd;
+         bool   protege     = GrowthProtectStopEnabled();
+
+         if(GrowthLockProfitActive() && GrowthLockProfitTriggerUsd > 0.0)
          {
-            if(GrowthLockProfitActive())
-            {
-               if(floating >= GrowthLockProfitTriggerUsd)
-                  step = "TRAVADO a " + DoubleToString(GrowthLockProfitGuaranteeUsd, 2) +
-                         " USD acima da entrada | alvo " + DoubleToString(GrowthLockProfitExtendUsd, 2) + " USD";
-               else
-                  step = "crescimento: sem stop ate " + DoubleToString(GrowthLockProfitTriggerUsd, 2) +
-                         " USD | trava garante " + DoubleToString(GrowthLockProfitGuaranteeUsd, 2) + " USD";
-            }
-            else
-               step = "banca " + GrowthTierName(GrowthTier()) + " (< " + DoubleToString(GrowthStopMinBancaUsd, 0) + " USD): crescimento, sem stop a subir";
+            if(GrowthLockProfitTriggerUsd > 0.0 &&
+               (trigEfetivo <= 0.0 || GrowthLockProfitTriggerUsd < trigEfetivo))
+               trigEfetivo = GrowthLockProfitTriggerUsd;
+
+            if(GrowthLockProfitGuaranteeUsd > 0.0)
+               lockEfetivo = GrowthLockProfitGuaranteeUsd;
+
+            protege = (protege || floating >= GrowthLockProfitTriggerUsd);
          }
-         else if(floating >= LadderLockTriggerUsd)
-            step = "TRAVADO: " + DoubleToString(LadderLockUsd, 2) + " USD garantidos";
+
+         if(!protege)
+            step = "banca " + GrowthTierName(GrowthTier()) + ": nenhum stop sobe (abaixo de " +
+                   DoubleToString(GrowthStopMinBancaUsd, 0) + " USD)";
+         else if(floating >= trigEfetivo)
+            step = (sl > 0.0)
+                   ? "stop garantido: " + DoubleToString(lockEfetivo, 2) + " USD acima da entrada"
+                   : "trava pedida aos " + DoubleToString(trigEfetivo, 2) + " USD mas o stop NAO esta na posicao";
          else
-            if(floating >= (GrowthStopGoverned() ? GrowthTierArmUsd() : LadderArmUsd))
-               step = (GrowthStopGoverned() && GrowthProtectStopEnabled())
-                      ? "STOP acima da entrada: " + DoubleToString(GrowthTierLockUsd(), 2) + " USD garantidos"
-                      : "STOP na entrada (risco zero)";
-            else
-               step = "escada por armar: aguarda " + DoubleToString((GrowthStopGoverned() ? GrowthTierArmUsd() : LadderArmUsd), 2) + " USD";
+            step = "escada por armar: aguarda " + DoubleToString(trigEfetivo, 2) +
+                   " USD (garante " + DoubleToString(lockEfetivo, 2) + " USD)";
       }
 
-      string stopText = (sl > 0.0) ? DoubleToString(sl, (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS))
-                                   : "sem stop";
+      // v1.2.286 (09/12/2026) - P1.3779: o magic e gerido por TODAS as
+      // instancias que o usam, e esta linha e o retrato da config DESTA
+      // instancia. Sem o nome do grafico, duas instancias publicam retratos
+      // diferentes da MESMA posicao no mesmo minuto (medido 08/12 23:30:
+      // SOLUSD com escada ON e ETHUSD com escada OFF no #2009411899).
+      if(symbol != _Symbol)
+         step = step + " | config desta instancia=" + _Symbol;
+
+      // P1.3806 (11/12/2026): UMA POSICAO SEM STOP PASSA A PUBLICAR O LIMITE
+      // QUE O VIGIA VAI APLICAR. MEDIDO em 11/12/2026 05:30 no #2012836826
+      // (BTCUSD SELL 0.01, MagicNumber=2026003): esta linha dizia
+      // "stop=sem stop" e mais nada, e o journal nao tinha UMA unica linha
+      // "[SEM STOP] VIGIA ESCOPO" depois da recarga das 05:37. Com
+      // EnableStoplessEntry=true, MoneyLadder=false e BreakEven=false nada
+      // sobe o SL, logo o corte do vigia e a UNICA proteccao daquela
+      // posicao -- e era o unico numero que a linha nao publicava. "sem stop"
+      // e verdade incompleta quando existe corte automatico com valor
+      // declarado, e omite o risco que o dono precisa de ler.
+      //
+      // Leitura pura: StoplessGuardLimitForTicket() nao congela nada nem
+      // escreve no journal; o limite congelado continua a ser fixado pela
+      // primeira observacao do vigia, como antes.
+      string stopText = "";
+
+      if(sl > 0.0)
+         stopText = DoubleToString(sl, (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS));
+      else
+        {
+         double pontoVigia = SymbolInfoDouble(symbol, SYMBOL_POINT);
+         double limitePts  = 0.0;
+         double limiteUsd  = 0.0;
+         int    vigiaEstado = StoplessGuardLimitForTicket(ticket, symbol, pontoVigia,
+                                                          volume, limitePts, limiteUsd);
+
+         if(StoplessGuardOwnSymbolOnly && symbol != _Symbol)
+            stopText = "sem stop | vigia desta instancia nao olha " + symbol +
+                       " (so o simbolo do grafico)";
+         else if(vigiaEstado == -1)
+            stopText = "sem stop | vigia DESLIGADO pelo dono (StoplessEmergencyPoints=-1)";
+         else if(vigiaEstado == 1)
+            stopText = "sem stop | corte do vigia a " + DoubleToString(limitePts, 0) +
+                       " pts de perda" +
+                       ((limiteUsd > 0.0)
+                        ? (" (" + DoubleToString(limiteUsd, 2) + " USD ao lote " +
+                           DoubleToString(volume, 2) + ")")
+                        : "");
+         else
+            stopText = "sem stop | vigia SEM limite calculavel (ficha do simbolo incompleta)";
+        }
+
+      // P1.3806: HONESTIDADE MEDIDA, nao suposta. O vigia so corre quando
+      // ManagePositions() e chamado (XAU_AI_PRO.mq5), e essa chamada exige
+      // CTradeGate::Evaluate() == TG_OK. MEDIDO em 11/12/2026 05:30 e 05:50
+      // nas DUAS instancias: [PERM] MQL_TRADE_ALLOWED=0, [DIAGSCAN] portao do
+      // grafico=FECHADO codigo=3 e [STATUS] veredicto=BLOQUEADO, com ZERO
+      // linhas "[SEM STOP] VIGIA" no journal enquanto a posicao #2012836826
+      // (BTCUSD SELL 0.01, sem SL) esteve aberta. Publicar um limite sem
+      // dizer que a gestao esta parada seria trocar uma omissao por outra: o
+      // numero passaria a prometer um corte que NAO acontece.
+      if(sl <= 0.0 && CTradeGate::Evaluate() != TG_OK)
+         stopText += " | ATENCAO: gestao de posicoes PARADA (portao do grafico fechado): este corte NAO corre agora";
 
       // P1.3591 (v1.2.210) - MEDIDO em 12/11/2026 16:36: a linha por posicao
       // imprimia "alvo=162.24 USD" (o valor em DINHEIRO do TP de 1248 pts a
@@ -407,3 +637,5 @@ void OperatorBriefTick(int tradesToday)
 }
 
 #endif
+
+

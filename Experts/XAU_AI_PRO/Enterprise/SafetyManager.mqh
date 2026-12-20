@@ -207,7 +207,10 @@ void CSafetyManager::Init()
       DoubleToString(
          m_limits.min_free_margin,
          2
-      )
+      ),
+      (CryptoDailyBrakeOff(_Symbol)
+         ? " | ATENCAO: simbolo cripto - DailyLoss/DailyDD/MaxTrades NAO se aplicam (EnableCryptoNoDailyBrake)"
+         : "")
    );
 }
 

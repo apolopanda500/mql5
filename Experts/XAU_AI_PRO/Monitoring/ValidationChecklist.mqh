@@ -88,7 +88,9 @@ bool ValidationChecklistRun()
    g_validationPassed = true;
    g_vcheck_time = TimeCurrent();
 
-   if(LogInicioDetalhe()) { Print("[VALIDATION] Iniciando checklist READY/WARNING/BLOCKED..."); }
+   // P1.3802 (v1.2.309): o anuncio de inicio saiu. O checklist publica
+   // UMA linha no fim, com READY, WARNING e BLOCKED medidos e a nota de
+   // que e diagnostico de init e nao portao.
 
    // 0. ATR
    // v1.2.207 - P1.3602 / P0-d: ESTA VALIDACAO DEIXA DE CRIAR HANDLES.
@@ -310,20 +312,21 @@ bool ValidationChecklistRun()
 
    g_validationPassed = (blocked == 0);
 
-   if(LogInicioDetalhe()) Print("[VALIDATION] Resultado: READY=", IntegerToString(g_vcheck_count - blocked - warning),
-         " WARNING=", IntegerToString(warning),
-         " BLOCKED=", IntegerToString(blocked));
+   // P1.3802 (v1.2.309): eram TRES linhas por arranque - 'Iniciando
+   // checklist', 'Resultado: READY=.. WARNING=.. BLOCKED=..' e 'SEM
+   // BLOCKED (diagnostico de init, nao e portao)'. MEDIDO em
+   // MQL5/Logs/20261209.log: 47 'Iniciando', 44 'Resultado' e 44 'SEM
+   // BLOCKED' num dia, sempre com os mesmos numeros. Passa a sair UMA
+   // linha, com os tres numeros e a nota de que e diagnostico de init.
+   string notaChecklist = (blocked == 0
+      ? " | sem BLOCKED (diagnostico de init, nao e portao)"
+      : " | BLOCKED nao impede execucao (diagnostico de init; spread e filtrado por tick)");
 
-   // P1.44: a versao anterior dizia operacao permitida, o que sugeria um portao
-   // que nao existe. Medido: ninguem consulta ValidationChecklistPassed().
-   if(g_validationPassed)
-      { if(LogInicioDetalhe()) Print("[VALIDATION] SEM BLOCKED (diagnostico de init, nao e portao)"); }   // P1.99: chavetas devolvem o else ao if exterior
-   else
-      // v1.2.130 - P2.22: saia em TODOS os graficos a cada reload (15 linhas por
-      // reload, medido as 23:49:43). O resultado e de init e nao muda entre
-      // instancias; a contagem real continua a sair 1x por sessao e por CONTA.
-      if(LogSessaoPodeImprimir("val_blocked")) Print("[VALIDATION] ", IntegerToString(blocked),
-            " BLOCKED (diagnostico de init, nao impede execucao - spread e filtrado por tick)");
+   if(LogInicioDetalhe())
+      Print("[VALIDATION] Checklist de init | READY=", IntegerToString(g_vcheck_count - blocked - warning),
+            " WARNING=", IntegerToString(warning),
+            " BLOCKED=", IntegerToString(blocked),
+            notaChecklist);
 
    // P1.44: FILE_WRITE sozinho apaga o conteudo na abertura.
    // Com FILE_READ | FILE_WRITE, FileSeek(0) e sem truncar, um resumo mais

@@ -80,11 +80,12 @@ static bool   evInitialized = false;
 // porque este literal e local e ficou para tras no bump anterior. A linha
 // SYSTEM_START e a que rotula o build no ficheiro que o Python agrega: com
 // ela atrasada, a agregacao do dia atribui os eventos ao build antigo.
-#define EV_VERSION_STRING "1.2.269"
+#define EV_VERSION_STRING "1.2.354"
 
 // F4: estatisticas locais de escrita desta instancia
 int g_ev_written = 0;      // total de eventos gravados (esta instancia)
 int g_ev_dropped = 0;      // total de eventos nao gravados (lock/timeout)
+int g_ev_retried = 0;      // P1.3807: tentativas abandonadas antes de escrever (o evento pode chegar na repeticao)
 
 //==================================================
 // ABRE O CSV (handle novo a cada chamada)
@@ -158,7 +159,8 @@ bool EventWriteLine(const string event,
                     const string module,
                     const string message,
                     const string value,
-                    const string status)
+                    const string status,
+                    const int    tentativa = 1)
 {
    int h = EventOpenWrite();
    if(h == INVALID_HANDLE)
@@ -187,10 +189,23 @@ bool EventWriteLine(const string event,
    if(!EventLockOwned())
      {
       FileClose(h);
-      g_ev_dropped++;
-      Print("[EVENT] DROP | lock perdido antes da escrita | ", event,
+      // P1.3807 (v1.2.314): ESTA LINHA ANUNCIAVA UM DROP POR TENTATIVA E O
+      // EventEmit JA REPETIA A ESCRITA. MEDIDO 09/12/2026 22:52:13.239 (hora
+      // LOCAL, conta demo 1302510369, ETHUSD M15, build v1.2.313, reload
+      // simultaneo dos dois graficos): saiu
+      // "[EVENT] DROP | lock perdido antes da escrita | SYSTEM_START | ETHUSD
+      // | total_dropped=1 | Lock | contention=0 | timeouts=0 | depth=1" e o
+      // ficheiro Data\forward_test_events.csv tem, na linha seguinte ao
+      // BTCUSD, "2026.12.10 03:52:13,SYSTEM_START,ETHUSD,...,1.2.313". O
+      // evento NAO se perdeu: a 2.a tentativa escreveu-o. Perdeu-se a POSSE
+      // do lock, que e uma tentativa abandonada e nao um evento perdido. Passa
+      // a contar em g_ev_retried e a nomear a tentativa; o DROP e o contador
+      // de perdas ficam reservados para o fim das 3 tentativas.
+      g_ev_retried++;
+      Print("[EVENT] REPETIR | posse do lock caiu antes de escrever | ", event,
             " | ", sym,
-            " | total_dropped=", g_ev_dropped,
+            " | tentativa=", IntegerToString(tentativa), "/3",
+            " | nada escrito nesta tentativa",
             " | ", EventLockStats());
       return false;
      }
@@ -255,15 +270,20 @@ bool EventEmit(
      {
       if(!EventLockAcquire())
         {
+         // P1.3807 (v1.2.314): esta linha imprimia o parametro cru "symbol",
+         // que e "" quando o chamador o omite, deixando um campo vazio a
+         // seguir ao evento. Passa a imprimir sym, que ja resolve "" para
+         // _Symbol, e a dizer que o evento NAO foi escrito.
          g_ev_dropped++;
-         Print("[EVENT] DROP | ", event, " | ", symbol,
+         Print("[EVENT] DROP | evento NAO escrito: lock nao obtido | ", event,
+               " | ", sym,
                " | total_dropped=", g_ev_dropped,
                " | timeouts=", g_ev_lock_timeouts);
          return false;
         }
 
       ok = EventWriteLine(event, severity, sym, tf, ticket,
-                          module, message, value, status);
+                          module, message, value, status, tentativa);
 
       bool aindaDono = EventLockOwned();
       EventLockRelease();
@@ -278,9 +298,22 @@ bool EventEmit(
      }
 
    if(ok)
+     {
       g_ev_written++;
+      return true;
+     }
 
-   return ok;
+   // P1.3807 (v1.2.314): a perda do evento passa a ser dita UMA vez, aqui,
+   // depois de as 3 tentativas falharem. Antes, o DROP era impresso dentro
+   // de EventWriteLine a cada tentativa abandonada, pelo que o contador
+   // somava TENTATIVAS e a palavra DROP descrevia um evento que a repeticao
+   // ainda podia escrever.
+   g_ev_dropped++;
+   Print("[EVENT] DROP | evento NAO escrito depois de 3 tentativas | ", event,
+         " | ", sym,
+         " | tentativas=3 | total_dropped=", g_ev_dropped,
+         " | ", EventLockStats());
+   return false;
 }
 
 //==================================================
@@ -448,12 +481,16 @@ void EventShutdown()
 string EventSummary()
 {
    return StringFormat(
-      "EventEmitter | File=%s | State=%s | Written=%d | Dropped=%d | %s",
+      "EventEmitter | File=%s | State=%s | Written=%d | Dropped=%d | Retried=%d | %s",
       EV_FILE,
       (evInitialized ? "ON" : "OFF"),
       g_ev_written,
       g_ev_dropped,
+      g_ev_retried,
       EventLockStats());
 }
 
 #endif // EVENT_EMITTER_MQH
+
+
+

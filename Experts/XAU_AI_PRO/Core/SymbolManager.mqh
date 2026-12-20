@@ -610,6 +610,21 @@ bool SymbolManagerHotReload()
    SymbolsPending = false;
    InitSymbolManager();
 
+   // v1.2.253 (06/12/2026): com EnableMultiSymbol=false o InitSymbolManager sai
+   // antes de ler o ficheiro, portanto s_universoFicheiro fica vazio e o aviso
+   // abaixo voltava a sair a cada 60 s em cada grafico (5 graficos = ~7.200
+   // linhas/dia de journal). Aqui a lista lida e registada UMA vez: o aviso
+   // passa a sair apenas quando o conteudo do ficheiro muda de facto. O
+   // universo continua NAO aplicado e nenhum simbolo, lote ou regra opera-
+   // cional e alterado.
+   if(!EnableMultiSymbol)
+     {
+      Print("[SYMS] RECARGA | ficheiro=", SymbolsFile, " | leitura=", lista,
+            " | universo NAO aplicado (EnableMultiSymbol=false) | ativos=", ArraySize(ActiveSymbols));
+      s_universoFicheiro = lista;
+      return false;
+     }
+
    if(lista != s_universoFicheiro)
      {
       Print("[SYMS] RECARGA | ficheiro=", SymbolsFile, " | leitura=", lista,

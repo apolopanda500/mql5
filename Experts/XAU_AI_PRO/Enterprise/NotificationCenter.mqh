@@ -508,9 +508,20 @@ int CNotificationCenter::GetFailedCount()
 
 string CNotificationCenter::GetStatus()
 {
-   return StringFormat("Sent=%d | Failed=%d | Push=%s | Telegram=%s | MaxMin=%d",
+   // v1.2.291 (09/12/2026) - P1.3785: "Push=ON" era o INPUT do EA e nao o canal.
+   // MEDIDO no journal de 09/12/2026, conta demo 1302510369, BTCUSD 08:32:47.722 e
+   // ETHUSD 08:32:48.179: "Sent=0 | Failed=0 | Push=ON | Telegram=OFF" no mesmo
+   // minuto em que SendPush() sai antes de chamar SendNotification porque
+   // TERMINAL_NOTIFICATIONS_ENABLED=0. m_push_enabled nasce true (input), portanto a
+   // linha podia anunciar push disponivel num terminal que o recusa. Passam a sair os
+   // DOIS valores e o EFETIVO; o Telegram= passa a Telegram_cfg= porque mede
+   // credenciais configuradas e nao entrega confirmada.
+   bool termPush = (TerminalInfoInteger(TERMINAL_NOTIFICATIONS_ENABLED) != 0);
+   return StringFormat("Sent=%d | Failed=%d | Push_ea=%s | push_terminal=%s | push_efetivo=%s | Telegram_cfg=%s | MaxMin=%d",
       m_sent_count, m_failed_count,
       m_push_enabled ? "ON" : "OFF",
+      termPush ? "ON" : "OFF",
+      (m_push_enabled && termPush) ? "ON" : "OFF",
       (m_telegram_token != "" && m_telegram_chat_id != "") ? "ON" : "OFF",
       m_max_per_minute);
 }

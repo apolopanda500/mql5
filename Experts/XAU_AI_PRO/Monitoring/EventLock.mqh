@@ -131,7 +131,18 @@ int    g_ev_lock_retries    = EV_LOCK_RETRIES; // v1.2.233: paciencia em vigor
 // Nenhum relogio da API e consultado para esta prova.
 static double   s_ev_holdToken = 0.0;
 static datetime s_ev_holdSince = 0;
-int    g_ev_lock_stolen     = 0;    // roubos de orfao (observabilidade)
+int    g_ev_lock_stolen     = 0;    // reclamacoes de orfao aceites (observabilidade)
+// v1.2.289 (09/12/2026) - P1.3783: o texto dizia ROUBADO e saia a cada ~30 s.
+// O que aqui se mede e um GlobalVariableSetOnCondition ACEITE sobre um token
+// que ficou parado >= EV_LOCK_TTL_SEC, isto e, um dono que NAO renovou: o codigo
+// nao mede roubo nem intencao, e "roubado" afirmava as duas coisas. A linha
+// repetia-se por instancia e vinha sempre seguida de
+// "[EVENT] DROP | lock perdido antes da escrita". Passa a RECLAMADO, com o
+// criterio medido escrito na frase, throttle de 10 minutos (a primeira
+// ocorrencia sai sempre) e contador desde o arranque. Nada da eleicao, do TTL,
+// do CAS ou do backoff mudou.
+static datetime s_ev_lockNoticeAt  = 0;   // ultima reclamacao publicada (TimeLocal)
+static int      s_ev_lockReclaimed = 0;   // reclamacoes de orfao desde o arranque
 int    g_ev_lock_recriada   = 0;    // v1.2.236: variavel ausente recriada (erro 4202)
 
 // v1.2.235 - P1.3666: rotacao do detentor vista por ESTA instancia.
@@ -158,11 +169,29 @@ static bool s_ev_lockVarGarantida = false;
 //--------------------------------------------------
 double EventLockBuildToken()
 {
-   double token = (double)ChartID();
-   token += ((double)(GetTickCount() % 1000000)) / 1000000.0;
+   // v1.2.301 - P1.3794: O TOKEN NAO ERA UNICO E O CRITERIO DE ORFAO POR
+   // OBSERVACAO HERDOU ESSE DEFEITO. MEDIDO em 09/12/2026 17:25:00.768 e
+   // 17:25:01.591 (conta demo 1302510369, BTCUSD e ETHUSD M15, hora LOCAL):
+   // a mesma variavel global alternou de dono e 2 ms e 25 ms depois o
+   // outro grafico escreveu "[EVENT] DROP | lock perdido antes da escrita" -
+   // isto e, o dono RECLAMADO estava vivo e a escrever. Causa: ChartID()
+   // vale ~1,2e14 e um double so distingue 6 bits de fraccao nessa magnitude,
+   // portanto o token (ChartID + tick/1e6) tinha apenas 64 valores distintos
+   // (o journal mostra .468750 = 30/64 nas duas instancias) e voltava a
+   // repetir-se; com o MESMO valor repetido o observador nao refrescava
+   // s_ev_holdSince e ao fim de EV_LOCK_TTL_SEC declarava orfao um dono que
+   // estava a escrever. O token passa a ser INTEIRO e unico por aquisicao:
+   // instancia no multiplo de 1e6 e numero de serie no resto; fica abaixo de
+   // 2^53 (9,0e15), logo exacto em double e sem quantizacao.
+   static uint s_ev_tokenSerial = 0;
+   s_ev_tokenSerial++;
+   double token = (double)((ChartID() % 999983) + 1) * 1000000.0 +
+                  (double)(s_ev_tokenSerial % 1000000);
+   // v1.2.301 - P1.3794: o tick do relogio saiu do token (ver bloco acima):
+   // era exactamente ele que se perdia na quantizacao do double em 1,2e14.
 
    if(token <= 0.0)
-      token = 1.0 + ((double)(GetTickCount() % 1000000)) / 1000000.0;
+      token = 1.0;   // v1.2.301: inalcancavel - o token acima e sempre >= 1e6
 
    return token;
 }
@@ -390,10 +419,21 @@ bool EventLockAcquire()
             if(attempt > 0)
                g_ev_lock_contention++;
 
-            Print("[EVENT] LOCK ORFAO ROUBADO | criterio=",
-                  (orfaoPorObservacao ? "observacao" : "idade"),
-                  " | token_anterior=", DoubleToString(cur, 6),
-                  " | espera_ms=", IntegerToString((int)(attempt * 15.6)));
+            // v1.2.289 (P1.3783): RECLAMADO, o medido na frase, throttle 10 min.
+            s_ev_lockReclaimed++;
+            datetime agoraReclamo = TimeLocal();
+            if(s_ev_lockReclaimed == 1 || s_ev_lockNoticeAt == 0 ||
+               (agoraReclamo - s_ev_lockNoticeAt) >= 600)
+              {
+               s_ev_lockNoticeAt = agoraReclamo;
+               Print("[EVENT] LOCK ORFAO RECLAMADO | criterio=",
+                     (orfaoPorObservacao ? "observacao" : "idade"),
+                     " | CAS aceite sobre token parado >= ", EV_LOCK_TTL_SEC,
+                     " s: o dono nao renovou (nao ha prova de intencao)",
+                     " | token_anterior=", DoubleToString(cur, 6),
+                     " | espera_ms=", IntegerToString((int)(attempt * 15.6)),
+                     " | reclamacoes_desde_arranque=", s_ev_lockReclaimed);
+              }
 
             s_ev_holdToken = 0.0;
             s_ev_holdSince = 0;

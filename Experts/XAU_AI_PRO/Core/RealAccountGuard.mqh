@@ -104,7 +104,7 @@ bool RealGuardBlockOnMinLot()
 // REGRA 2 - TETO DE PERDA DO STOPLESS
 //==================================================
 // Multiplicador de 1R usado pelo vigia `StoplessEmergencyDistance`.
-// Em real nunca devolve 0 (perda sem limite) e nunca fica acima do piso.
+// Em real nunca devolve 0 (perda sem limite) e nunca desce abaixo do piso;
 double RealGuardStoplessEmergencyRMult()
   {
    double piso = RealGuardStoplessEmergencyRMultFloor;
@@ -118,7 +118,7 @@ double RealGuardStoplessEmergencyRMult()
    if(StoplessEmergencyRMult <= 0.0)
       return(piso);
 
-   if(StoplessEmergencyRMult > piso)
+   if(StoplessEmergencyRMult < piso)  // 07/12/2026 CORRIGIDO: piso = MINIMO de protecao (antes era tecto do input)
       return(piso);
 
    return(StoplessEmergencyRMult);
