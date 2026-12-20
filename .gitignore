@@ -111,3 +111,5 @@ Scripts/Temp/
 Experts/XAU_AI_PRO/EQUIPE/ORDEM_MASTER_ESTADO.json
 Experts/XAU_AI_PRO/EQUIPE/BRIEFING_ATUAL.md
 Profiles/Tester/*.bak*
+# preset do EA pode conter token real (ex.: AIGatewayToken) - nunca versionar
+Experts/XAU_AI_PRO/*.set

@@ -80,8 +80,8 @@ paths = [
 #    do token esta' vazio; por isso o regex compara o MATCH completo:
 #    so' passa `Token=` vazio seguido de imediato por outra atribuicao.
 #    Um token real na mesma linha nao e' coberto -- provado nos dois
-#    sentidos: `AIGatewayToken=\r\nAIPollSeconds=15` casa (allowlistado),
-#    `AIGatewayToken=sk-live-9f8e...` nao casa (varrido).
+#    sentidos: `<Token>=` vazio logo seguido de `<Outra>=15` casa (allowlistado),
+#    `<Token>=` com valor preenchido na mesma linha nao casa (varrido).
 # ---------------------------------------------------------------------------
 [[allowlists]]
 description = "atribuicoes de token vazias em templates"
@@ -107,4 +107,30 @@ description = "token de teste prova12345678 citado em documentacao"
 regexTarget = "match"
 regexes = [
   '''prova12345678''',
+]
+
+# ---------------------------------------------------------------------------
+# 5. Dois falsos positivos de HISTORICO (medidos 08/12/2026).
+#    (a) este proprio ficheiro: o comentario da allowlist 3 citava um exemplo
+#        de token COM valor; o detector generico lia-o como segredo. O literal
+#        foi removido do worktree; a finding sobrevive so nos commits antigos.
+#        Regra: nunca escrever valor token-shaped neste ficheiro.
+#    (b) Python/watchdog/iniciar_watchdog.bat: linha de exemplo do webhook do
+#        Slack com placeholders XXXX/YYYY/ZZZZ. Trocada por texto sem URL; o
+#        historico mantem a forma antiga no commit 4e368c8.
+#
+#    Medicao que sustenta a allowlist: git log -S sobre todo o historico nao
+#    encontra nenhum dos tokens reais, e os 115 blobs de
+#    Profiles/Tester/XAU_AI_PRO.set nunca tiveram valor preenchido -> nenhum
+#    segredo real esteve no repositorio publico.
+#
+#    A allowlist e por PATH e vale so para estes dois ficheiros de
+#    seguranca/template. Um segredo real escrito neles continua invisivel ao
+#    scan, por isso estes dois ficheiros sao auditados a mao (D-129/P1.3769).
+# ---------------------------------------------------------------------------
+[[allowlists]]
+description = "falsos positivos historicos: config do scanner e template do watchdog"
+paths = [
+  '''^[.]gitleaks[.]toml''',
+  '''^Python/watchdog/iniciar_watchdog[.]bat''',
 ]

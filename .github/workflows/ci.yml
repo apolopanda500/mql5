@@ -172,11 +172,19 @@ jobs:
   # para quem tenha um runner self-hosted com MetaTrader instalado.
   # ============================================================
   build-windows:
-    name: Build (Windows/self-hosted) [opcional]
-    runs-on: windows-latest
-    # DESABILITADO por padrao. Para ativar, mude `if` para `if: true`
-    # e rode num runner self-hosted com MetaTrader 5 / MetaEditor instalado.
-    if: false
+    name: Build (Windows/self-hosted)
+    # v1.2.263 (04/12/2026) - P1-E item 9: o travao de compilacao existia no
+    # papel e nunca podia disparar. MEDIDO em 04/12/2026 neste ficheiro:
+    # `runs-on: windows-latest` com `if: false` na linha 179, ou seja o unico
+    # job que compila o EA nunca corria; e mesmo ligado o passo "Compilar
+    # projeto" nao corria, porque o id `find` escrevia FOUND= em stdout e
+    # nunca em $GITHUB_OUTPUT, logo `steps.find.outputs.FOUND` era sempre
+    # vazio e o `if:` daquele passo era falso por construcao. Passa a
+    # [self-hosted, windows, x64] - o runner que o comentario sempre exigiu -
+    # sem `if: false`, com FOUND exportado e falha dura quando o runner nao
+    # tem MetaEditor. Um runner publico do GitHub nao tem MetaTrader,
+    # portanto windows-latest nunca poderia compilar este EA.
+    runs-on: [self-hosted, windows, x64]
     steps:
       - uses: actions/checkout@v4
 
@@ -190,23 +198,49 @@ jobs:
           )
           foreach ($c in $cands) {
             if (Test-Path $c) {
-              Write-Output "FOUND=$c"
+              Add-Content -Path $env:GITHUB_OUTPUT -Value "FOUND=$c"
+              Write-Output "MetaEditor encontrado: $c"
               exit 0
             }
           }
-          Write-Output "FOUND="
+          Write-Error ("MetaEditor nao encontrado neste runner self-hosted. " +
+            "O travao de compilacao do CI nao pode ser cumprido sem MetaTrader " +
+            "instalado; o job falha em vez de passar a verde sem compilar nada.")
+          exit 1
 
       - name: Compilar projeto
-        if: steps.find.outputs.FOUND != ''
+        # v1.2.263: a descoberta do MetaEditor passou a falhar em vez de
+        # devolver vazio, portanto este passo corre sempre e ou compila ou
+        # aborta o job. Era este `if:` que tornava o travao inalcancavel.
         shell: pwsh
         run: |
           $me = "${{ steps.find.outputs.FOUND }}"
           & $me /compile:"$env:GITHUB_WORKSPACE\Experts\XAU_AI_PRO\XAU_AI_PRO.mq5" /log
+          # MEDIDO em 04/12/2026 no MetaEditor 6369 deste terminal: o codigo de
+          # saida do metaeditor64 e INVERTIDO em relacao ao que este passo
+          # assumia - fonte com 1 erro devolveu EXIT=0 e fonte valido devolveu
+          # EXIT=1. O codigo de saida NAO serve de travao. E o padrao antigo
+          # ('error|Error') casava com o "0 errors" do proprio resumo, logo
+          # reprovava tambem a compilacao limpa: um travao que nunca podia ficar
+          # verde. A autoridade passa a ser a linha final do log,
+          # 'Result: N errors, M warnings', que o compilador escreve sempre.
           $log = "$env:GITHUB_WORKSPACE\Experts\XAU_AI_PRO\XAU_AI_PRO.log"
-          if (Test-Path $log) {
-            Get-Content $log
-            if (Select-String -Path $log -Pattern 'error|Error' -Quiet) { exit 1 }
-          } else {
-            Write-Error "Nenhum log de compilacao produzido."
+          if (-not (Test-Path $log)) {
+            Write-Error "Nenhum log de compilacao produzido: nao e possivel provar que compilou."
             exit 1
           }
+          Get-Content $log
+          $resumo = Select-String -Path $log -Pattern 'Result:\s*(\d+)\s+errors?,\s*(\d+)\s+warnings?' | Select-Object -Last 1
+          if (-not $resumo) {
+            Write-Error "O log nao tem a linha Result: N errors, M warnings: nao e possivel provar que compilou."
+            exit 1
+          }
+          $erros = [int]$resumo.Matches[0].Groups[1].Value
+          $avisos = [int]$resumo.Matches[0].Groups[2].Value
+          Write-Output ("Compilacao: {0} erro(s), {1} aviso(s)." -f $erros, $avisos)
+          if ($erros -gt 0) {
+            Write-Error ("A compilacao do EA tem {0} erro(s). O travao do CI reprova." -f $erros)
+            exit 1
+          }
+          Write-Output "Compilacao limpa: o travao do CI passa."
+          exit 0
