@@ -6,6 +6,7 @@
 #include "../Core/TradePipeline.mqh"
 #include "../AI/AIConnector.mqh"
 #include "../Core/TradeGate.mqh"
+#include "../Core/StalenessGuard.mqh"
 
 //==================================================
 // RESUMO PARA O OPERADOR (29/10/2026)
@@ -370,6 +371,36 @@ void OperatorBriefTick(int tradesToday)
            + (AI_Symbol != "" ? " (ultimo " + AI_Symbol + ")" : "");
    else
       ai = "SEM PRECO";
+
+   // v1.2.358 (25/12/2026) - R29: O [RESUMO] PUBLICAVA UMA IA PARA UM SIMBOLO
+   // QUE NAO PODE EXECUTAR NESTA INSTANCIA.
+   // MEDIDO em 25/12/2026 no journal da conta 1302510369, grafico GOLD, entre
+   // as 17:05:21 e as 18:05:51: a cada 30 s o [RESUMO] publicava
+   // "master=SIM | ... | IA(GOLD)=BUY 37.8% (ha 0s)" ao lado das duas recusas
+   // da MESMA instancia - "[ALLOWLIST] simbolo_do_grafico=GOLD |
+   // pode_executar=NAO | lista_em_vigor=BTCUSD,ETHUSD" e "[TRADE BLOCK]
+   // COTACAO VELHA (timer) | GOLD | idade=97552s | limite=900s", mais
+   // "[SESSION] RECUSA SEM MANDATO | simbolo=GOLD |
+   // motivo=SymbolAllowedToTrade=false". O operador le um lado e uma
+   // confianca da IA para um simbolo fora da allowlist E com o preco parado
+   // ha 27 horas: nenhum dos dois factos aparece na linha que ele le.
+   // E a mesma classe do R24 (o resumo a publicar como opiniao o que o motor
+   // nao vai usar), agora nos outros dois motivos de recusa.
+   // DIRECAO: SO ACRESCENTA observabilidade - nenhum limite, lote, alvo,
+   // SL/TP, piso da IA, MTF, EdgeGate, allowlist, guarda de cotacao velha,
+   // regra de entrada ou de saida foi tocado, e o EA continua a recusar
+   // exactamente o mesmo.
+   if(!SymbolAllowedToTrade(_Symbol))
+      ai += " SEM MANDATO: fora da allowlist (pode_executar=NAO)";
+
+   if(CStalenessGuard::CotacaoVelha(_Symbol))
+     {
+      int idadeBrief = CStalenessGuard::IdadeSegundos(_Symbol);
+      string idadeTxt = (idadeBrief < 0) ? "sem leitura de tick" : (IntegerToString(idadeBrief) + "s");
+
+      ai += " SEM MANDATO: cotacao velha (" + idadeTxt + " > " +
+            IntegerToString(CStalenessGuard::Limite()) + "s)";
+     }
 
    string ladder = "OFF";
 
