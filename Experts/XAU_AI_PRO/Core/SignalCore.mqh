@@ -1035,6 +1035,16 @@ int GetSignal(string symbol)
    // DIRECAO: SO ACRESCENTA observabilidade - o valor devolvido continua a ser
    // 0 nas mesmas condicoes e nenhuma regra, limite, lote, alvo, SL/TP, spread,
    // RR, confianca de IA ou parametro de risco foi tocado.
+   // v1.2.359 (25/12/2026) - R30: A DIRECAO QUE A REGRA PEDIU FICA GUARDADA
+   // ANTES DA M15. O R28 deu nome ao zero, mas a linha [SIGNAL] NEUTRO (a que
+   // o operador le de facto, 1x/hora por simbolo) continuava a sair sem dizer
+   // se a regra tecnica nao pediu nada ou se pediu e a M15 zerou: as 17:56:49
+   // o ETHUSD saiu NEUTRO com RSI[1]=47.28 RSI[2]=45.98 (a subir e abaixo de
+   // 50, isto e o proprio "pede: BUY" da linha) e o [SIGNAL] MTF ZEROU das
+   // 17:05:21 estava calado pelo portao de 1x/hora. Guardar a direcao aqui
+   // permite ao NEUTRO dizer qual dos dois casos foi.
+   int sinalAntesMTF = sinalLocal;
+
    if(sinalLocal != 0)
      {
       bool mtfOk = (sinalLocal > 0 ? ConfirmBuyMTF(symbol) : ConfirmSellMTF(symbol));
@@ -1168,12 +1178,38 @@ int GetSignal(string symbol)
       if(dg <= 0)
          dg = 5;
 
+      // v1.2.359 (25/12/2026) - R30: o NEUTRO passa a dizer PORQUE nao ha
+      // sinal. Antes dele so existia o [SIGNAL] MTF ZEROU (1x/hora por
+      // simbolo), portanto a maior parte dos NEUTRO saia sem a explicacao que
+      // os tornava legiveis. Aqui a propria linha diz se a regra tecnica nao
+      // pediu nada ou se pediu uma direcao e a M15 a zerou, e mostra a M15
+      // lida. SO LEITURA - GetMTFValues ja era chamado pelo R28 no mesmo
+      // instante e nao altera estado nenhum.
+      string r30Regra = "NEUTRO (a regra tecnica nao pediu entrada)";
+
+      if(sinalAntesMTF > 0)
+         r30Regra = "BUY pedido pela regra, ZERADO pela M15";
+      else if(sinalAntesMTF < 0)
+         r30Regra = "SELL pedido pela regra, ZERADO pela M15";
+
+      double r30Fast = 0.0;
+      double r30Slow = 0.0;
+      bool   r30Leu  = GetMTFValues(symbol, r30Fast, r30Slow);
+
+      string r30Mtf = "SEM LEITURA (fail-closed)";
+
+      if(r30Leu)
+         r30Mtf = "fast=" + DoubleToString(r30Fast, dg) + " slow=" + DoubleToString(r30Slow, dg);
+
       Print("[SIGNAL] NEUTRO | ", symbol, " | quem mediu=", _Symbol,
             " | tendencia=", (fast[1] > slow[1] ? "ALTA" : "BAIXA"),
             " | EMA50=", DoubleToString(fast[1], dg),
             " EMA200=", DoubleToString(slow[1], dg),
             " | RSI[1]=", DoubleToString(rsi[1], 2),
             " RSI[2]=", DoubleToString(rsi[2], 2),
+            " | regra_tecnica=", r30Regra,
+            " | M15=", r30Mtf,
+            " | EnableMTFConfirmation=", (EnableMTFConfirmation ? "true" : "false"),
             " | pede: BUY RSI<", DoubleToString(RSIPullbackBuy, 1), " e a subir (pullback) ou RSI>", DoubleToString((RSIPullbackBuy+RSIPullbackSell)*0.5, 1), " e a subir (continuacao)",
             " | SELL RSI>", DoubleToString(RSIPullbackSell, 1), " e a descer (pullback) ou RSI<", DoubleToString((RSIPullbackBuy+RSIPullbackSell)*0.5, 1), " e a descer (continuacao)");
      }
