@@ -1016,11 +1016,45 @@ int GetSignal(string symbol)
    // consultado. Agora a direcao so nasce se a M15 confirmar. A guarda do
    // validador continua ligada (EnableMTFConfirmation) e passa a concordar
    // com o gerador - nada e desligado e nada e afrouxado.
-   if(sinalLocal == 1 && !ConfirmBuyMTF(symbol))
-      sinalLocal = 0;
+   // v1.2.357 (25/12/2026) - R28: O GERADOR ZERAVA UM SINAL QUE A PROPRIA LINHA
+   // [SIGNAL] NEUTRO DAVA POR SATISFEITO, E NAO DIZIA POR QUE.
+   // MEDIDO em 25/12/2026 no journal da conta 1302510369:
+   //   16:56:49 ETHUSD | EMA50=1578.12 EMA200=1560.02 | RSI[1]=47.82 RSI[2]=46.24
+   //   16:56:55 BTCUSD | EMA50=49568.18 EMA200=48781.01 | RSI[1]=45.82 RSI[2]=43.41
+   // Nos dois: tendencia de ALTA, RSI abaixo de 50 e a SUBIR - exactamente o que
+   // a propria linha publica como "pede: BUY RSI<50.0 e a subir (pullback)" - e
+   // o veredicto foi NEUTRO. A regra de pullback acima deu BUY; quem zerou foi a
+   // confirmacao M15 (P1.3675 / v1.2.244), que exige EMA20>EMA50 no ConfirmTF1 e
+   // NAO consulta o input EnableMTFConfirmation - que esta false nos dois
+   // graficos, isto e, o operador desligou uma guarda que o gerador continua a
+   // aplicar. Pior: ConfirmBuyMTF devolve false tanto quando a M15 esta contra
+   // como quando NAO HA LEITURA, dois factos distintos com o mesmo desfecho e
+   // zero rasto no journal.
+   // CORRECAO: a recusa passa a ter nome, com os valores da M15 e o estado do
+   // input, 1x/hora por simbolo.
+   // DIRECAO: SO ACRESCENTA observabilidade - o valor devolvido continua a ser
+   // 0 nas mesmas condicoes e nenhuma regra, limite, lote, alvo, SL/TP, spread,
+   // RR, confianca de IA ou parametro de risco foi tocado.
+   if(sinalLocal != 0)
+     {
+      bool mtfOk = (sinalLocal > 0 ? ConfirmBuyMTF(symbol) : ConfirmSellMTF(symbol));
 
-   if(sinalLocal == -1 && !ConfirmSellMTF(symbol))
-      sinalLocal = 0;
+      if(!mtfOk)
+        {
+         double mtfFast = 0.0;
+         double mtfSlow = 0.0;
+         bool   mtfLeu = GetMTFValues(symbol, mtfFast, mtfSlow);
+
+         if(AccountLogGatePodeImprimir("sig_mtf_zero_" + symbol, 3600))
+            PrintFormat("[SIGNAL] MTF ZEROU | %s | sinal=%s | RSI[1]=%.2f | %s | fast=%.5f | slow=%.5f | EnableMTFConfirmation=%s | decisao=SEM SINAL",
+                        symbol, (sinalLocal > 0 ? "BUY" : "SELL"), rsi[1],
+                        (mtfLeu ? "M15 lido" : "M15 SEM LEITURA (fail-closed)"),
+                        mtfFast, mtfSlow,
+                        (EnableMTFConfirmation ? "true" : "false"));
+
+         sinalLocal = 0;
+        }
+     }
 
    if(sinalLocal != 0)
    {
