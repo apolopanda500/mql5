@@ -113,3 +113,11 @@ Experts/XAU_AI_PRO/EQUIPE/BRIEFING_ATUAL.md
 Profiles/Tester/*.bak*
 # preset do EA pode conter token real (ex.: AIGatewayToken) - nunca versionar
 Experts/XAU_AI_PRO/*.set
+
+# --- Sidecars SQLite e locks gerados em runtime (nao versionar) ---
+Files/*.db-shm
+Files/*.db-wal
+*.lock
+Profiles/$c
+.pytest-tmp-basetemp/
+
