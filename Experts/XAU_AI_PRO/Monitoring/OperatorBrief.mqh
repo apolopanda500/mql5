@@ -344,6 +344,26 @@ void OperatorBriefTick(int tradesToday)
       // o dado era de 15:51 e o [RESUMO] publicava "(ha 18s)" a cada ciclo.
       if(MaxPredictionAgeSec > 0 && (long)(AIClockRelogio() - aiWhen) > (long)MaxPredictionAgeSec)
          ai += " CONGELADO (limite " + IntegerToString(MaxPredictionAgeSec) + "s)";
+
+      // v1.2.355 (25/12/2026) - R24: O [RESUMO] PUBLICA COMO OPINIAO UMA IA
+      // QUE O MOTOR JA RECUSA.
+      // MEDIDO em 25/12/2026 no journal da conta 1302510369: as 12:29:20 o
+      // motor imprimiu "[AI] MODELO DE CLASSE RECUSADO | ETHUSD | ai=1 |
+      // score=42.10 | classe=MULTI_CRYPTO | motivo=modelo do ativo reprovado |
+      // decisao=SEM SINAL" (R20/v1.2.351) e, apesar disso, o [RESUMO] das
+      // 12:32:55 publicou "IA(ETHUSD)=BUY 40.1% (ha 94s)"; o das 12:31:42
+      // publicou "IA(BTCUSD)=BUY 39.5%" e o das 12:33:50 "IA(GOLD)=BUY 37.8%".
+      // O operador le um lado e uma confianca da IA para os TRES simbolos e o
+      // EA nao vai usar nenhum deles: com BlockClassModelAI=true aquele score
+      // nao tem mandato. E a mesma classe de defeito do R21 (o checklist dizia
+      // 17/17 a um EA bloqueado), agora no resumo em vez do checklist.
+      // DIRECAO: SO ACRESCENTA observabilidade a uma linha de texto - nenhum
+      // limite, lote, alvo, SL/TP, piso da IA, EdgeGate, regra de entrada ou
+      // de saida foi tocado, e o motor continua a recusar exactamente o mesmo.
+      // AI_Symbol==_Symbol evita carimbar o resumo com a classe de OUTRO
+      // simbolo: AI_ModelClass e um slot unico preenchido no ultimo parse.
+      if(BlockClassModelAI && AI_ModelClass != "" && AI_Symbol == _Symbol)
+         ai += " SEM MANDATO: modelo por classe (" + AI_ModelClass + ") recusado";
    }
    else if(AI_Signal != "")
       ai = AI_Signal + " " + DoubleToString(AI_Confidence, 1) + "%"

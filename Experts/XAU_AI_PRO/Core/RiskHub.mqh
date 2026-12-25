@@ -99,19 +99,40 @@ void RiskHubCleanupOldDays()
    {
       name = GlobalVariableName(i);
 
-      string rhPrefix="XAI_PRO_RH_";
+      // v1.2.356 (25/12/2026) - R25: ESTA LIMPEZA APAGAVA O ESTADO DE TODO O
+      // TERMINAL, NAO SO O DO RISKHUB.
+      // MEDIDO em 25/12/2026 no journal da conta 1302510369: "[AI] MODELO DE
+      // CLASSE RECUSADO" para BTCUSD as 12:29:20, 12:50:20, 12:50:22 e 12:50:50
+      // - quatro vezes em 21 min com janela de 3600 s por simbolo e UM unico
+      // ponto de impressao (AI/AIEngine.mqh:637), logo o throttle foi perdido.
+      // A sonda Scripts/XAI_LogGateVars.mq5 mostrou o armazem saudavel (52
+      // globais, XAI_LG_ai_classe_recusa_BTCUSD em vigor), portanto a chave nao
+      // falhou: foi APAGADA. Causa lida no codigo: o teste era
+      // StringFind(name, "XAI_PRO_RH_<login>_") != 0, que e VERDADEIRO para
+      // TODA a chave que NAO comece pelo prefixo do RiskHub - e o
+      // GlobalVariableDel corria nesse ramo. Corre 1x/hora por instancia (tres
+      // graficos), portanto apagava tambem XAI_LG_* (throttles de log),
+      // XAI_PRO_DEAL_* (dedup de deals), XAI_PRO_CB_* (circuito/safe mode) e o
+      // bastao do pipeline.
+      // CORRECAO: o primeiro corte passa a ser "nao e chave do RiskHub -> NAO
+      // TOCAR". A limpeza de outra conta / formato antigo e a do dia antigo
+      // continuam exactamente como estavam, agora restritas ao prefixo do dono.
+      // DIRECAO: SO RESTRINGE o alcance de uma limpeza - nenhum limite, lote,
+      // alvo, SL/TP, regra de entrada ou de saida, ou parametro de risco foi
+      // tocado, e nenhuma chave do RiskHub muda de comportamento.
+      string rhPrefix=RiskHubGVPrefix();   // "XAI_PRO_RH_" / "XAI_PRO_T_RH_" no tester
 
-      if(MQLInfoInteger(MQL_TESTER)!=0)
-         rhPrefix="XAI_PRO_T_RH_";
+      if(StringFind(name, rhPrefix) != 0)
+         continue;                          // chave de outro dono: nunca se toca
 
       // v1.2.216: chaves sem login (formato antigo) ou de outra conta sao apagadas.
       bool chaveDeOutraConta = (StringFind(name, rhPrefix + IntegerToString((int)AccountInfoInteger(ACCOUNT_LOGIN)) + "_") != 0);
 
       if(chaveDeOutraConta)
+        {
          GlobalVariableDel(name);
-
-      if(chaveDeOutraConta || StringFind(name, rhPrefix) != 0)
          continue;
+        }
 
       string parts[];
 

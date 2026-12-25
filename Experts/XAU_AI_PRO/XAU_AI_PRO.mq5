@@ -1,6 +1,6 @@
 //==================================================
 
-// XAU_AI_PRO v1.2.354
+// XAU_AI_PRO v1.2.356
 //==================================================
 
 #property strict
@@ -1355,7 +1355,7 @@
 // limite, lote, alvo, stop, spread, preco, RR, regra de entrada ou de saida,
 // ou parametro de risco foi alterado: muda rotulo de comentario e o travao do
 // CI.
-#property version   "1.554"
+#property version   "1.556"
 
 #include <Trade/Trade.mqh>
 
