@@ -1,0 +1,199 @@
+================================================================================
+ DIAGNOSTICO DE COMPILACAO - "identifier is too long" / mojibake UTF-16LE
+ Ficheiro suspeito: Enterprise\CircuitBreaker.mqh
+ Data: 2026-11-11   Hora local do fecho: 19:43
+ Build: XAU_AI_PRO v1.2.207 / #property version 1.407
+ Autor: MetaTrader Assistant (sessao do DONO)
+ Leitura: ASCII puro (codepage do terminal = 1252)
+================================================================================
+
+1. SINTOMA
+--------------------------------------------------------------------------------
+Compilacao devolvia sempre, de forma reprodutivel:
+
+   error: identifier is too long, ...CircuitBreaker.mqh(1:1)
+   error: '<mojibake>' (o cabecalho '//+---...' lido como UTF-16LE)
+   Compilation failed: 99 errors, 2 warnings found.
+
+Os 98 erros seguintes eram CASCATA deste: RecoveryManager.mqh(17:1)
+"'enum' - semicolon expected", 'CCircuitBreaker' is not a class/struct/union
+em XAU_AI_PRO.mq5(436,795,861,1427,1429,1432,2336,2606,2609,2610,2668) e
+MCPServer.mqh(274), e 'declaration without type' em RecoveryManager.
+
+2. CAUSA PROVADA (medida, nao inferida)
+--------------------------------------------------------------------------------
+O ficheiro em disco estava em UTF-8 valido, MAS sem BOM e com 2 bytes NUL
+no fim. Medicao com [System.IO.File]::ReadAllBytes antes da correcao:
+
+   CircuitBreaker.mqh   bytes=37223   bom=False   nuls=2   cr=1616 lf=1616
+   NUL em offset 37220 e 37221
+   CAUDA hex = ... 0A 0D 0A 23 65 6E 64 69 66 00 00 66
+             = "\n" "\r\n" "#endif" NUL NUL "f"
+   STRICT_UTF8 = True   (o conteudo era UTF-8 correcto)
+
+Prova de que o ficheiro DEVIA ter BOM: a copia espelho
+   Files\XAU_AI_PRO\MQL5\Experts\XAU_AI_PRO\Enterprise\CircuitBreaker.mqh
+tem exactamente o mesmo conteudo mas 37224 bytes e cabecalho
+   EF BB BF 2F 2F 2B 2D  = BOM UTF-8 + '//+-'
+Ou seja: o nosso patch PowerShell (Swap IndicatorRelease -> XAI_HandleRelease)
+reescreveu o ficheiro como UTF-8 SEM BOM, e os 2 NUL + o 'f' orfaos do fim
+ja la estavam.
+
+Mecanismo do erro: sem BOM, o compilador MQL5 decidiu ler o ficheiro como
+UTF-16LE. Num ficheiro UTF-8 lido como UTF-16LE os pares 0D 0A (CRLF) tornam-se
+U+0A0D e NAO produzem mudanca de linha: o ficheiro inteiro vira UMA linha so.
+Resultado: um unico "identificador" gigante na linha 1 coluna 1 ->
+"identifier is too long ...(1:1)", e o texto do erro aparece como mojibake
+porque os bytes 2F 2F 2B 2D 2D sao reinterpretados como U+2F2F U+2D2B ...
+
+Conclusao: NAO era corrupcao de codigo. Era ambiguidade de codificacao.
+
+3. CORRECCAO APLICADA
+--------------------------------------------------------------------------------
+Ficheiro de correccao: Files\Temp\xai_fix_enc.ps1
+
+Passo 1 - CircuitBreaker.mqh
+   a) ler como texto, cortar tudo depois do ULTIMO '#endif' (remove NUL NUL 'f')
+   b) repor terminacao CRLF
+   c) escrever com UTF-8 + BOM (EF BB BF)
+   Resultado medido: bytes=37225  bom=True  nuls=0
+   Conteudo lido devolvido: o mesmo (37223 - 2 NUL - 1 'f' + 3 BOM + 2 CRLF)
+
+Passo 2 - repor BOM UTF-8 nos restantes ficheiros tocados pelo patch P0
+   (todos estavam, como o anterior, sem BOM apos a escrita PowerShell;
+    nenhum deles tinha NULs, por isso so este falhou na compilacao)
+
+   Indicators\VolatilityFilter.mqh       53160  bom=True nuls=0
+   Indicators\ADX.mqh                    21782  bom=True nuls=0
+   Indicators\RSI.mqh                    10333  bom=True nuls=0
+   Indicators\TrendStrength.mqh           3022  bom=True nuls=0
+   Filters\TrendFilter.mqh               15856  bom=True nuls=0
+   Filters\MultiTimeframeFilter.mqh       7623  bom=True nuls=0
+   Monitoring\ValidationChecklist.mqh    16041  bom=True nuls=0
+   Core\SignalCore.mqh                   32300  bom=True nuls=0
+   Core\SignalCoreV2.mqh                 13237  bom=True nuls=0
+   Core\DecisionEngine.mqh               22959  bom=True nuls=0
+   Indicators\HandleRegistry.mqh          5280  bom=True nuls=0
+
+4. RESULTADO DA COMPILACAO
+--------------------------------------------------------------------------------
+   Compilation succeeded: 0 errors, 0 warnings found.
+   24374 ms elapsed, cpu='X64 Regular'
+   Artefacto: Experts\XAU_AI_PRO\XAU_AI_PRO.ex5
+              1042392 bytes   LastWriteTime 2026-11-11 19:43:23
+   Nota informativa (nao e warning): property tester_indicator
+   "KCI_Directional_Matrix" has been implicitly added during compilation
+   because the indicator is used in iCustom function
+
+5. O QUE ISTO NAO PROVA
+--------------------------------------------------------------------------------
+- Nao prova que o P0 (HandleRegistry + tolerancias + sem segundo dono) esta
+  correcto em RUNTIME. Prova apenas que compila limpo. A validacao real e o
+  forward: esperado 0 linhas "[ATR] IDENTIDADE ERRADA" e 0 linhas
+  "[TREND] LEITURA SUSPEITA" em condicoes normais.
+- O EA em execucao no chart 97158819091686 continua a ser o v1.2.206.
+  Nenhum reload foi feito. Trocar de build reinicia o forward 2 e rearma o
+  gate diario (Historico: [FORWARD_TEST_START] + reset do alvo de 40.00 USD).
+  Decisao de QUANDO recarregar e do DONO, nao do assistente.
+
+6. LIMITES DE RISCO - VERIFICADOS INALTERADOS (chart01.chr)
+--------------------------------------------------------------------------------
+   Symbols=XAUUSD
+   RiskPercent=0.5
+   MaxRiskPerTradeUsd=8.0
+   MaxDailyLossPercent=3.0
+   MaxDrawdownPercent=6.0
+   MaxTradesPerDay=100
+   MaxTotalRiskPercent=10.0
+   MaxCorrelatedRiskPercent=3.0
+   MinAIConfidence=60.0
+   AIAuthorityMinScore=75.0
+   MinMarketScoreNoAI=45.0
+   DailyProfitTargetMaxUsd=40.0
+   DailyProfitStopTrading=true
+   AIGatewayUrl=http://127.0.0.1:9011/api/ai/predict   (vazio o token; o .env
+                                                       activo e 9027)
+
+   Nenhum destes valores foi tocado nesta ronda. O P0 nao mexe em lote, alvo,
+   stop, spread, preco, RR, nem em nenhum dos limiares acima.
+
+7. REGRA PARA O PROXIMO PATCH (para nao repetir)
+--------------------------------------------------------------------------------
+Qualquer escrita programatica em .mq5/.mqh deste projecto tem de usar
+UTF-8 COM BOM e nunca deixar bytes NUL. Um ficheiro sem BOM e com NUL e
+lido como UTF-16LE pelo compilador. Verificar sempre apos escrever:
+
+   $b=[IO.File]::ReadAllBytes($p)
+   bom = $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF
+   nuls = contagem de 0x00 em $b            (tem de ser 0)
+
+================================================================================
+ FIM - DIAG_COMPILACAO_UTF16_20261111.txt
+================================================================================
+================================================================================
+ 8. O QUE ACONTECEU DEPOIS DE COMPILAR (medido, nao suposto)
+================================================================================
+
+O MetaTrader 5 RECARREGOU o EA sozinho assim que o .ex5 mudou. Nao houve
+reload manual. Sequencia no journal e no forward_test_events.csv:
+
+  19:43:23.559  [AI] Client shutdown / [MCP] SHUTDOWN       (build 1.2.206 a sair)
+  19:43:23.595  [VERSION] v1.2.206 ... 
+  19:43:23.595  [STOP] XAUUSD | motivo=2                    (REASON_REMOVE/recompilacao)
+  19:43:23.851  [START] XAU_AI_PRO v1.2.207 | conta=113568614 | saldo=12663.52
+  19:43:24.042  [VERSION] v1.2.207 | build 2026.11.12
+  19:43:24.035  [ATR] IDENTIDADE ERRADA | XAUUSD | doHandle=11.590000 |
+                daSerie=12.973459 | falhas=1 | usaHandleAgora=SIM
+  19:43:56.201  [SESSION] estado salvo | dia=2026.11.12 | trades=1 | W=0 L=0 | pico=12665.96
+  (forward_test_events.csv)
+  2026.11.12 00:43:23 SYSTEM_STOP reason=2
+  2026.11.12 00:43:23 SYSTEM_START  EA inicializado 1.2.207
+  2026.11.12 00:43:23 FORWARD_TEST_START
+
+8.1 LEITURA DA LINHA [ATR] IDENTIDADE ERRADA DO ARRANQUE
+--------------------------------------------------------------------------------
+NAO e reciclagem de handle. Numa reciclagem o valor do handle sai em ESCALA DE
+PRECO (4053.76 com o ouro a 3990, como medido a 11/11 15:13:07). Aqui o handle
+devolveu 11.590000 e a serie 12.973459 - os dois em ESCALA DE ATR para um preco
+de 3985.26 (ATR% 0.29 e 0.33). O handle e, portanto, um ATR do proprio ouro.
+O desvio e 10.7%, acima da tolerancia de 3.0% do P0-a, logo conta 1 falha.
+O desenho tolera ATR_IDENTITY_MAX_FAIL=2 falhas por build e, com 1 falha,
+usaHandleAgora=SIM - a leitura desse ciclo veio da serie (12.97), que e o lado
+seguro. Causa provavel do desvio: aquecimento/saneamento da serie no instante
+do arranque (ATRFromRates descarta barras fora da banda de 25% em volta do
+preco e recalcula o Wilder sobre as que ficam), e nao troca de identidade.
+
+CONSEQUENCIA A VIGIAR (nao corrigida nesta ronda):
+  com ATR_IDENTITY_TOL_PCT=3.0, um segundo desvio de aquecimento no mesmo
+  build poe XAUUSD em ATRRatesOnly para o resto do build (le sempre a serie).
+  E fail-safe, nao e fail-open, mas desliga as leituras por handle. Se voltar
+  a aparecer, a correccao certa e comparar barra FECHADA com barra FECHADA
+  (ou alargar a tolerancia), nao voltar aos 25%.
+
+8.2 AUSENCIA DE RECIDIVA NOS 25 MINUTOS SEGUINTES
+--------------------------------------------------------------------------------
+  19:43:25 -> 20:08  filtro "IDENTIDADE"  : 0 registos
+  19:43:25 -> 20:08  filtro "RECICLADO"   : 0 registos
+  Nenhuma linha [TREND] LEITURA SUSPEITA, nenhum [ATR] LEITURA SUSPEITA,
+  nenhum [ATR] HANDLE RECRIADO, nenhum [ATR] SERIE NAO E DESTE SIMBOLO.
+  Unica linha recorrente na janela: [AI] GATEWAY | HTTP 1001 | porta 9027 |
+  corpo=0B (frente ja aberta, independente deste build).
+  O mercado esta fechado (cotacao com 6235 s, limite 900 s em
+  [TRADE BLOCK] COTACAO VELHA), logo o caminho do ATR quase nao e exercitado:
+  ausencia de recidiva aqui e FRACA e nao substitui a primeira sessao aberta.
+
+8.3 EFECTO NO FORWARD 2
+--------------------------------------------------------------------------------
+A frota do forward 2 passou de v1.2.206 para v1.2.207 as 19:43:23 locais
+(00:43:23 do servidor de 12/11) e o ForwardTestRunner voltou a escrever
+FORWARD_TEST_START. O estado da sessao NAO foi perdido (dia=2026.11.12,
+trades=1, pico=12665.96) e o gate diario continua a contar o dia do servidor.
+Isto NAO muda nenhum limite: os inputs no grafico continuam iguais
+(seccao 6) e o P0 nao toca em lote/alvo/stop/spread/RR nem em limiares de IA.
+Fica para decisao do DONO se a janela de aceitacao de 31 dias
+(2026-11-11T20:05:12 -> 2026-12-12T20:05:12) passa a contar a partir do
+novo arranque, porque agora mede dois builds diferentes no mesmo intervalo.
+
+================================================================================
+ FIM DA SECCAO 8
+================================================================================

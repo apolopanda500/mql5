@@ -245,7 +245,7 @@ $em1003   = Hora-Ultima 'HTTP 1003'
 $emMaster = Hora-Ultima '[RESUMO] master='
 $emHealth = Hora-Ultima '[HEALTH] HEALTHY'
 Say ("leituras: status=" + $(if ($emStatus) { $emStatus } else { 'nenhuma' }) +
-     " | master=" + $(if ($emMaster) { $emMaster } else { 'nenhuma' }) +
+     " | master_ultimo=" + $(if ($emMaster) { $emMaster } else { 'nenhuma' }) +
      " | resumo=" + $(if ($emResumo) { $emResumo } else { 'nenhuma' }) +
      " | 1003=" + $(if ($em1003) { $em1003 } else { 'nenhuma' }))
 
@@ -317,8 +317,29 @@ if ($status) {
 # [SCANNER] RESUMO, que parou as 17:10:12 - ou seja, carimbava numeros de
 # 09:09 e de 17:10 com a hora da execucao (P1.3607). A partir daqui cada
 # campo vem da fonte MAIS RECENTE e a origem fica escrita ao lado do numero.
-$master = ''
-foreach ($l in $linhas) { if ($l.Contains('[RESUMO] master=')) { $master = $l } }
+# P1.3726: a linha master era escolhida por "a ultima que falou", sem olhar ao
+# selo. Medido em 04/12: as 21:51:13 o grafico de TESTE (EURGBP,M5, inputs
+# 5.00/1.00/10.00) escreveu "master=STANDBY | posicoes: 0 EA" e passou a mandar
+# no P/L e nas posicoes, contra as linhas reais com "master=SIM | posicoes: 4 EA"
+# (21:41:30 EURUSD e 21:44:30 GBPUSD). O selo SIM e o dono declarado da conta.
+# Sem nenhuma linha SIM, cai para a ULTIMA linha crua e marca ULTIMO_SEM_SIM.
+$master = ''; $masterSelo = ''; $masterFonte = ''; $masterLinhas = 0; $masterUltimo = ''
+$masterSimbolo = ''
+foreach ($l in $linhas) {
+  if ($l.Contains('[RESUMO] master=')) {
+    $masterLinhas++
+    $masterUltimo = $l
+    if ($l -match 'master=(SIM|STANDBY)') { $selo = $Matches[1] } else { $selo = '' }
+    if ($selo -eq 'SIM') { $master = $l; $masterSelo = 'SIM' }
+  }
+}
+if ($master -eq '' -and $masterUltimo -ne '') { $master = $masterUltimo; $masterSelo = 'ULTIMO_SEM_SIM' }
+if ($master -match '([A-Za-z0-9_]+)\s*\(([^)]*)\)\s*\[RESUMO\] master=') { $masterFonte = $Matches[1] + ' (' + $Matches[2] + ')'; $masterSimbolo = ($Matches[2] -split ',')[0].Trim() }
+if ($master -match '(\d\d:\d\d:\d\d)') { $emMaster = $Matches[1] }
+Say ("master: selo=" + $(if ($masterSelo) { $masterSelo } else { 'nenhuma' }) +
+     " | fonte=" + $(if ($masterFonte) { $masterFonte } else { 'nenhuma' }) +
+     " | em=" + $(if ($emMaster) { $emMaster } else { 'nenhuma' }) +
+     " | linhas=" + $masterLinhas)
 $origem = @{}
 foreach ($k in @('pl_dia','trades_dia','posicoes_ea')) {
   if ($conta.ContainsKey($k)) { $origem[$k] = 'status' }
@@ -345,16 +366,38 @@ if ($master) {
 # 12 610,68 - nao era divergencia, era um retrato velho (P1.3607). O pico
 # do dia vem do `[SESSION] estado salvo` (pico=...), que sai com regularidade.
 # Nenhum destes campos substitui o P/L: esse vem do `[RESUMO] master=`.
+# P1.3726: 15 min e o limite de frescura do retrato (o EA escreve a cada minuto).
+$sistemaVivoMin = 15
+$sistemaIdade = -1
+$sistemaSimbolo = ''
 $sistema = Join-Path $Root 'Files\Data\system_status.json'
 if (Test-Path -LiteralPath $sistema) {
   try {
     $ss = Get-Content -LiteralPath $sistema -Raw -Encoding UTF8 | ConvertFrom-Json
+    # P1.3726: o ficheiro e UNICO para toda a frota (last writer wins) e em 04/12
+    # foi escrito pelo grafico de TESTE (EURGBP) as 21:51:13, publicando
+    # health=UNAVAILABLE / gate_ok=false / position=NONE como se fosse a conta
+    # toda, ja com 76 min. Passa a ser aceite so se for FRESCO e do SIMBOLO do
+    # mestre eleito; caso contrario publica SEM_DADO_FRESCO / N/D.
+    $sistemaSimbolo = [string]$ss.trading.symbol
+    try { $sistemaIdade = [int]((Get-Date) - (Get-Item -LiteralPath $sistema).LastWriteTime).TotalMinutes } catch { $sistemaIdade = -1 }
+    $conta['sistema_simbolo'] = $sistemaSimbolo
+    $conta['sistema_idade_min'] = $sistemaIdade
+    $sistemaAceite = ($sistemaIdade -ge 0 -and $sistemaIdade -le $sistemaVivoMin)
+    if ($sistemaAceite -and $masterSimbolo -ne '' -and $sistemaSimbolo -ne $masterSimbolo) { $sistemaAceite = $false }
+    # equity e balance sao da CONTA (nao do grafico): ficam sempre, carimbados com a idade
     $conta['equity_live'] = [double]$ss.trading.equity
     $conta['balance'] = [double]$ss.trading.balance
-    $conta['gate_ok'] = [bool]$ss.health.trade_gate_ok
-    $conta['health'] = [string]$ss.health.state
-    $conta['posicao'] = [string]$ss.trading.position
     $conta['sistema_gerado_em'] = [string]$ss.generated_at
+    if ($sistemaAceite) {
+      $conta['gate_ok'] = [bool]$ss.health.trade_gate_ok
+      $conta['health'] = [string]$ss.health.state
+      $conta['posicao'] = [string]$ss.trading.position
+    } else {
+      $conta['gate_ok'] = $false
+      $conta['health'] = 'SEM_DADO_FRESCO'
+      $conta['posicao'] = 'N/D'
+    }
     # P1.3609: o pico do dia vem do FICHEIRO de sessao do EA
     # (Files\Data\XAU_AI_PRO_session.csv) - o estado persistido, reescrito a
     # cada ciclo. O jornal so publica '[SESSION] estado salvo' a cada ~10 min:
@@ -564,6 +607,12 @@ $registo = [ordered]@{
   webrequest_1003   = $n1003
   leitura_status_em  = $emStatus
   leitura_master_em  = $emMaster
+  master_fonte       = $masterFonte
+  master_selo        = $masterSelo
+  master_linhas      = $masterLinhas
+  master_simbolo     = $masterSimbolo
+  sistema_simbolo    = $(if ($conta.ContainsKey('sistema_simbolo')) { $conta['sistema_simbolo'] } else { '' })
+  sistema_idade_min  = $(if ($conta.ContainsKey('sistema_idade_min')) { $conta['sistema_idade_min'] } else { -1 })
   leitura_health_em  = $emHealth
   origem             = $origem
   leitura_resumo_em  = $emResumo

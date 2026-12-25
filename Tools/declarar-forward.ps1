@@ -523,7 +523,7 @@ $historico += [ordered]@{
   quando            = $agora.ToString('dd/MM/yyyy HH:mm:ss')
   md5               = $md5
   fonte_sha256      = $fonteSha
-  inputs_sha256     = $inputs.sha256
+  inputs_chart01_sha256 = $inputs.sha256
   governanca_sha256 = $gov.sha256
   frota_ligada      = $ligados
   versao            = $versaoDeclarada
@@ -551,7 +551,7 @@ $declObj = [ordered]@{
   fonte_mtime             = $(if ($fonteInfo -ne $null) { $fonteInfo.LastWriteTime.ToString('dd/MM/yyyy HH:mm:ss') } else { '' })
   governanca_sha256       = $gov.sha256
   governanca_modelos      = $gov.n
-  inputs_sha256           = $inputs.sha256
+  inputs_chart01_sha256   = $inputs.sha256
   inputs                  = $inputs.campos
   offset_servidor_h       = $offset
   declarado_por           = $(if ($Agente -ne '') { $Agente } else { 'NAO-INFORMADO' })
@@ -584,6 +584,21 @@ $declObj = [ordered]@{
   )
 }
 
+# v1.2.263 (04/12/2026) - P1-E item 2: O CRITERIO DE IDENTIDADE DA ARVORE NAO E
+# APAGADO POR UMA DECLARACAO DE FROTA. MEDIDO 04/12/2026 15:34: este script
+# reescrevia o JSON de raiz, o `declarar_identidade.py --check` passava a
+# DIVERGIR em arvore_sha256/arvore_ficheiros/property_version (AUSENTE) logo
+# depois de uma declaracao verde, e `inputs_sha256` era escrito com o hash dos
+# inputs do CHART01 (96B3A9D6...) - mesmo nome, dado diferente do criterio
+# D-186 revisado (768FEE1D...). Os campos abaixo sao PRESERVADOS do ficheiro
+# anterior, nunca inventados: se a arvore mudou, o --check continua a REPROVAR
+# ate correr `declarar_identidade.py --declarar`.
+$camposIdentidade = @('arvore_sha256','arvore_ficheiros','property_version','ea_version_string','inputs_sha256','criterio_identidade')
+foreach ($campo in $camposIdentidade) {
+  if ($antigo -ne $null -and $antigo.PSObject.Properties.Name -contains $campo) {
+    $declObj[$campo] = $antigo.$campo
+  }
+}
 if ($Simular) {
   Write-Host ""
   Write-Host "SIMULACAO - o DECLARADO.json que SERIA escrito:" -ForegroundColor Cyan

@@ -1,0 +1,10 @@
+# XAU_AI_PRO - UNIVERSO DO EA
+# Lido por SymbolsFile = Config\xai_universe.txt (Core/Config.mqh v1.2.252).
+# Uma lista por linha, simbolos separados por virgulas.
+# Linhas vazias e linhas que comecam por # ou ; sao ignoradas.
+# Alterar este ficheiro NAO exige reanexar o EA: o OnTimer recarrega em 60 s,
+# por isso deixa de custar o bit MQL_TRADE_ALLOWED do grafico.
+# Ficheiro ausente ou vazio = o EA usa a input Symbols do grafico.
+# 06/12/2026: universo restrito a CRIPTO (decisao do dono: "quero operar so cripto").
+# Nenhum par de forex, nenhum metal. Todos os simbolos abaixo existem neste broker.
+BTCUSD,ETHUSD,SOLUSD,XRPUSD,DOGEUSD,LTCUSD,BCHUSD,ETCUSD,LINKUSD,AVAXUSD,AAVEUSD,DASHUSD,NEARUSD,UNIUSD,ZECUSD

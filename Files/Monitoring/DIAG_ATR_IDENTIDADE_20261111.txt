@@ -1,0 +1,161 @@
+DIAGNOSTICO [ATR] IDENTIDADE ERRADA - XAUUSD
+Data: 2026-11-11  (hora local do terminal; servidor = local + 5h)
+Build em causa: v1.2.206 / XAU_AI_PRO.ex5
+Autor: MetaTrader Assistant
+Estado: MEDIDO, NAO CORRIGIDO (nenhum .mq5/.mqh alterado, nenhuma recompilacao do EA)
+
+===============================================================================
+1. A LINHA QUE ABRIU A DIVERGENCIA
+===============================================================================
+15:13:07.851  XAU_AI_PRO (XAUUSD,H1)  [ATR] IDENTIDADE ERRADA | XAUUSD |
+              doHandle=4053.760000 | daSerie=13.828547 | falhas=1 |
+              usaHandleAgora=SIM | grafico=XAUUSD
+
+15:42:44.302  [ATR] LEITURA SUSPEITA | XAUUSD | ATR=4053.660000 |
+              preco=3990.88 | ATR%=101.57 | handle=10 | barsCalc=60457 |
+              barrasSerie=60457 | barrasGrafico=60457 | devolvido=0.0
+15:42:44.303  [ATR] SERIE ASSUME | XAUUSD | handle provado errado |
+              doHandle=4053.66 | daSerie=13.89 | ATR%serie=0.35 | handle=10 |
+              barsCalc=-1 | barrasSerie=60457 | devolvido=daSerie
+
+===============================================================================
+2. ONDE ESTA NO CODIGO
+===============================================================================
+Indicators/VolatilityFilter.mqh
+  :214-218  #define ATR_SERIE_TOL_PCT 25.0 / ATR_IDENTITY_MAX_FAIL 2 /
+            ATR_IDENTITY_TOL_PCT 25.0 / ATR_VERIFY_SEC 300 / ATR_4807_DROP_SEC 900
+  :255-267  ATRIdentityShouldVerify()  - confere 1x/300s por simbolo
+  :278-311  ATRIdentityFail()          - conta a falha e imprime a linha
+  :521-545  ATRSymbolHandle()          - CACHE que guarda SO O NUMERO do handle
+  :563-585  ATRCacheDrop()             - IndicatorRelease() da entrada em cache
+  :602-633  InitATR()                  - cria um SEGUNDO iATR para _Symbol
+  :710-1040 GetATR(string symbol)
+     :761   CopyBuffer(handle,0,0,1,buf)  -> result = valor do HANDLE
+     :772   ATRIdentityShouldVerify()
+     :774   atrDaSerie = ATRFromRates(symbol,Period(),14)  -> valor da SERIE
+     :777   desvio = |result - atrDaSerie| / atrDaSerie * 100
+     :778   if(desvio > 25%)                       <-- A LINHA 15:13:07.851
+     :818   seriePlausivel = (atrDaSerie/preco)*100 <= 5.0%
+     :834   ATRIdentityFail(symbol, result, atrDaSerie)
+     :835   result = atrDaSerie                   <-- O VALOR ADOPTADO
+     :949   [ATR] LEITURA SUSPEITA (banda de 5% do preco)
+     :1015  ATRFromRates() de socorro
+     :1020  ATRIdentityFail(...)  +  [ATR] SERIE ASSUME (linha das 15:42:44)
+
+===============================================================================
+3. O QUE 4053.76 E, NA PROVA
+===============================================================================
+NAO e o preco. E a MEDIA MOVEL do XAUUSD H1 - o handle do ATR estava ligado ao
+indicador da EMA da familia TREND. Medido no proprio journal do dia:
+
+ 00:00:01.239  [SIGNAL] NEUTRO | XAUUSD | quem mediu=EURUSD | EMA50=4073.87 EMA200=4053.54
+ 03:00:00.206  [SIGNAL] NEUTRO | XAUUSD | quem mediu=EURUSD | EMA50=4071.20 EMA200=4053.44
+ 04:00:03.060  [SIGNAL] NEUTRO | XAUUSD | quem mediu=EURUSD | EMA50=4070.76 EMA200=4053.51
+ 06:01:34.040  [SIGNAL] NEUTRO | XAUUSD | quem mediu=EURUSD | EMA50=4069.87 EMA200=4053.62
+ 11:00:02.269  [SIGNAL] NEUTRO | XAUUSD | quem mediu=EURUSD | EMA50=4065.42 EMA200=4053.22
+ 16:00:06.353  [SIGNAL] NEUTRO | XAUUSD | quem mediu=XAUUSD | EMA50=4053.52 EMA200=4050.64
+
+O doHandle das 15:13:07 (4053.760000) e das 15:42:44 (4053.660000) cai
+exactamente nessa familia (4050.6 .. 4053.8) e mexe 0.10 em 30 minutos - o
+comportamento de uma media longa, nao de um ATR (que era 13.83 e mexia ~1 por
+hora). barsCalc=60457 = barrasSerie=60457 diz que o handle responde pela serie
+H1 do OURO, e nao pela serie de outro par: o numero do handle foi RECICLADO
+para outro INDICADOR do mesmo simbolo e do mesmo timeframe.
+
+===============================================================================
+4. PROVA CRUZADA - OS DOIS NUMEROS TROCARAM DE CASA
+===============================================================================
+a) 15:13:07  ATR le 4053.76 (escala de PRECO)     -> tinha a EMA
+   15:43:16  TREND le EMA=22.07831 (escala de ATR) -> tinha outra coisa
+   [TREND] LEITURA SUSPEITA | XAUUSD | EMA=22.07831 | bid=3990.99000 |
+           handle do grafico RECRIADO (proxima leitura)
+   [TREND] EMA DA SERIE   | XAUUSD | handle provado errado |
+           EMAserie=4050.69055 | bid=3990.99000 | devolvido=daSerie
+
+b) O MESMO numero absoluto em duas familias diferentes, no mesmo minuto:
+   15:45:15.206  [ATR] LEITURA SUSPEITA | USDGEL | ATR=12808.552100
+   15:46:36.474  [TREND] LEITURA SUSPEITA | AAPL | EMA=12808.55205 |
+                 bid=355.17000 | desvio acima de 50%
+   12808.552100 (ATR) == 12808.55205 (EMA) ate a 5a casa. Nenhum market faz
+   isto: e o mesmo objecto de indicador lido por duas caches que o julgam
+   dois indicadores diferentes.
+
+===============================================================================
+5. CAUSA - O NUMERO DO HANDLE E RECICLADO E AS CACHES GUARDAM SO O NUMERO
+===============================================================================
+Cada IndicatorRelease() devolve o numero ao espaco de handles do programa e o
+MT5 reutiliza-o no proximo iATR/iADX/iRSI/iMA. Quem liberta handles neste EA:
+
+  Monitoring/ValidationChecklist.mqh:94-118   iATR + iADX + iRSI + iEMA
+                                              criados e libertados de imediato
+  Filters/TrendFilter.mqh:137-163 e :452       IndicatorRelease(trendEMAHandle)
+                                              + iMA() novo (recriacao da EMA)
+  Indicators/VolatilityFilter.mqh:563-585      ATRCacheDrop()
+  Core/SignalCore.mqh:116-118, 156-162, 637-640
+  Indicators/ADX.mqh:101,120,240,635  Indicators/RSI.mqh:71,90,102,313
+  Filters/MultiTimeframeFilter.mqh:109,118,224,228
+  DecisionEngine.mqh:325,336   Filters/TrendStrength.mqh:72,76
+
+Nenhuma cache valida o CONTEUDO do numero: ATRSymbolHandle() (VolatilityFilter
+:521) guarda symbol+handle e devolve CopyBuffer desse numero. Basta outro
+modulo libertar e recriar um indicador para o numero passar a significar outra
+coisa. Agrava: InitATR() (:610) cria um SEGUNDO iATR para _Symbol alem do que a
+cache ja tem para _Symbol, logo ha dois donos do mesmo par (symbol,periodo,ATR)
+e um deles pode ser libertado sem o outro saber.
+
+===============================================================================
+6. IMPACTO NA DECISAO - NENHUM, AS DUAS GUARDAS FUNCIONARAM
+===============================================================================
+- ATR as 20:13:07 (servidor): recusou 4053.76 (101.57% do preco contra limite
+  de 5%) e devolveu o valor da serie, 13.828547 = 0.35% do preco. Valor
+  plausivel e coerente com os 13.33 medidos as 15:00 e com os 13.89 das
+  15:42:44. A entrada das 20:13:07 nao usou ATR de outro instrumento nem uma
+  media movel como se fosse volatilidade.
+- TREND as 15:43:16: recusou EMA=22.08 e recalculou dos fechos do proprio
+  simbolo: 4050.69055.
+- Custo: ATR_IDENTITY_MAX_FAIL=2. A segunda falha provada poe o simbolo em
+  rates-only ate fim do build; e o que se ve agora no forward 2:
+  [CENARIO] XAUUSD 16:58:46 ATR%=0.34   e  17:58:46 ATR%=0.33
+  (serie propria, handle 10 morto com erro=4807). O forward esta a correr no
+  caminho seguro, nao no handle.
+
+===============================================================================
+7. PONTO ABERTO QUE ESTE DIAGNOSTICO LEVANTA
+===============================================================================
+15:57:46.906  [CENARIO] XAUUSD | SEM_LEITURA | ADX=47.2 | ATR%=1.18
+15:58:46.494  [CENARIO] XAUUSD | TENDENCIA_FORTE | ADX=47.2 | ATR%=1.18
+16:58:46.184  [CENARIO] XAUUSD | TENDENCIA_FORTE | ADX=51.5 | ATR%=0.34
+1.18% de 4000 = ~47 USD de ATR, 3.4x o ATR real (13.8) - e passou a banda de
+5% do preco, portanto NAO foi recusado. Fica por medir se veio da serie
+(ATRFromRates com barras do proprio ouro de um dia de queda) ou de outro
+handle. A banda de 5% do preco e larga de mais para o ouro (0.35% real): aceita
+ate 14x o ATR verdadeiro.
+
+===============================================================================
+8. CORRECCAO PROPOSTA (proximo build - NAO aplicada nesta ronda)
+===============================================================================
+P0-a  TOLERANCIA. ATR_IDENTITY_TOL_PCT de 25.0 -> 3.0. O ATR e deterministico:
+      mesmo simbolo, mesmo periodo, mesmo parametro, handle e serie tem de
+      concordar; com a janela de aquecimento de 290 barras (P1.137) o residuo
+      e ~1e-9. 25% e 25x mais largo do que a fisica permite e deixa passar
+      handles reciclados que devolvam um valor da mesma ordem.
+P0-b  DONO UNICO DO HANDLE. Novo Indicators/HandleRegistry.mqh: Create(kind,
+      symbol, period, params) com deduplicacao, Release(numero) que invalida
+      todas as referencias e um contador de GERACAO. Toda a cache passa a
+      guardar (numero, geracao, kind, symbol, period) e a recusar entrada com
+      geracao vencida. Todos os IndicatorRelease existentes passam por aqui.
+P0-c  SEM SEGUNDO DONO. InitATR() deixa de criar iATR proprio e passa a usar
+      ATRSymbolHandle(_Symbol); ReleaseATR() nao liberta numero que a cache
+      possui. Verificar Diagnostics.mqh:503, que ainda le volatilityATRHandle.
+P0-d  VALIDACAO SEM CRIAR HANDLES. ValidationChecklist.mqh:94-118 deixa de
+      criar e libertar iATR+iADX+iRSI+iEMA (e o principal destruidor de
+      numeros: 4 reciclagens por validacao) e valida pelos handles das caches.
+P0-e  NAO RECRIAR A EMA. TrendFilter.mqh:137-163 e :452: a recriacao do handle
+      da EMA deixa de ser caminho de rotina (o fallback XAI_EmaDeFechos ja
+      devolve a EMA certa, publicada as 15:43:16).
+
+Nada disto toca em MinAIConfidence, AIAuthorityMinScore, MinMarketScoreNoAI,
+min_edge, MaxRiskPerTradeUsd, RiskPercent, MaxDrawdownPercent,
+MaxDailyLossPercent ou MaxTradesPerDay. O cap de risco 10x (0.26 lote declarado
+7.80 vs real 78.00) continua como o DONO decidiu - opcao B, corrigir no build
+seguinte a este.

@@ -121,3 +121,11 @@ Files/*.db-wal
 Profiles/$c
 .pytest-tmp-basetemp/
 
+
+# --- Perfis, presets e dados de runtime: NAO versionar (podem conter token do gateway/IA) ---
+Profiles/Templates/*.tpl
+Profiles/Tester/*.set
+Presets/*.set
+Files/Data/
+Files/*.db
+Files/*.db-journal

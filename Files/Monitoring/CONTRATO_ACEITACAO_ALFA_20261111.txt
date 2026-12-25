@@ -1,0 +1,148 @@
+================================================================
+CONTRATO DE ACEITACAO - MODELO POR ATIVO (opcao C)
+Destinatario: ALFA (frente de modelacao)
+Autoridade: DONO. Este ficheiro e a fonte unica; nao depende de conversa.
+Escrito: 2026-11-11 18:42 local | versao 1
+Ficheiro: MQL5\Files\Monitoring\CONTRATO_ACEITACAO_ALFA_20261111.txt
+================================================================
+
+NOTA DE IDIOMA: este ficheiro e ASCII de proposito (codepage do
+terminal = 1252). Nao usar acentos aqui.
+
+----------------------------------------------------------------
+0) PRINCIPIO
+----------------------------------------------------------------
+Qualquer resultado sem o hash do snapshot congelado NAO e aceite.
+Qualquer numero publicado sem a versao das features e sem o hash das
+features NAO e aceite.
+Nada neste contrato autoriza alterar regras de risco, limites ou
+codigo do EA.
+
+----------------------------------------------------------------
+1) PRE-REQUISITO BLOQUEANTE 1 - SNAPSHOT CONGELADO
+----------------------------------------------------------------
+1.1 O EA reescreve MQL5\Files\Data\dataset.csv a cada hora cheia
+    (EnableDataset=true, SaveDatasetCSV=true).
+1.2 Treinar SEMPRE por --fontes apontado a uma COPIA congelada, nunca
+    ao dataset.csv vivo.
+1.3 A copia tem de trazer, no mesmo registo: caminho, SHA-256, mtime,
+    numero de linhas e numero de colunas.
+1.4 Medicao que motivou a regra: de 4 gravacoes em Python/models_rebuild
+    so o GBPUSD_M15 sobreviveu ao ciclo seguinte. As outras foram
+    escritas por cima durante o treino.
+1.5 Falha deste pre-requisito = resultado rejeitado, sem discussao de
+    metricas.
+
+----------------------------------------------------------------
+2) PRE-REQUISITO BLOQUEANTE 2 - BARRAS CORROMPIDAS SANEADAS
+----------------------------------------------------------------
+2.1 A serie do proprio simbolo traz barras de outra escala. Banda de
+    plausibilidade: 25 por cento em volta do preco do proprio simbolo.
+2.2 Evidencia medida (11/11):
+    [ATR] BARRAS SANEADAS | USDBRL | descartadas=7 de 290 | precoRef=5.61990
+    [ATR] BARRAS SANEADAS | USDCOP | descartadas=7 de 290 | precoRef=3312.72000
+    [SIGNAL] EMA FECHOS SANEADOS | USDBRL | descartadas=7 de 210
+2.3 O treino tem de declarar quantas barras descartou por simbolo e se
+    sobrou material suficiente (period+2 barras sas no ATR minimo).
+2.4 Simbolo sem leitura sã nao entra no lote de treino; entra na lista
+    de pendencias de feed.
+
+----------------------------------------------------------------
+3) PRE-REQUISITO BLOQUEANTE 3 - QUAL PISO A AUTORIDADE USA
+----------------------------------------------------------------
+3.1 Antes de "faltar pontos", provar QUAL variavel a autoridade compara
+    com 75,0:
+    - AIHasSignalAuthority = true
+    - AIAuthorityMinScore  = 75.0
+    - MinAIConfidence      = 60.0
+3.2 E leitura de codigo, read-only, cerca de 5 minutos. Nao se mexe em
+    nenhum dos tres valores.
+3.3 Enquanto 3.1 nao estiver fechado, nenhuma conclusao sobre "faltam
+    X pontos" e aceite.
+
+----------------------------------------------------------------
+4) CRITERIOS DE ACEITACAO (por simbolo, todos os 6)
+----------------------------------------------------------------
+C1 EDGE >= +0.0200 (edge medido contra baseline movel, nunca contra
+   baseline fixo).
+C2 EDGE ESTAVEL entre folds (sem fold a carregar o resultado).
+C3 PELO MENOS 4 DE 5 FOLDS POSITIVOS.
+C4 publicable=true, certificado pela funcao que o EA realmente le:
+   ai_inference._multi_permitido() (ai_inference.py:814 ignora
+   publicable=false).
+C5 feature_version e feature_hash declarados (ex.: 25F-est-v1 /
+   d3dff4e31e42a675) e coerentes com feature_count.
+C6 CONFIANCA acima do piso NORMALIZADO por numero de classes:
+   - 2 classes: >= 60,0 por cento
+   - 3 classes: >= 43,33 por cento
+   Nota obrigatoria no relatorio: hoje o maximo medido nos 14 e 41,3
+   por cento -> faltam 2,0 pontos percentuais para o piso de 3 classes,
+   NAO 19 como sugeria a leitura contra 60,0 (piso de 2 classes).
+
+----------------------------------------------------------------
+5) ESCOPO (14 simbolos) E PRIORIDADE
+----------------------------------------------------------------
+P1: GBPUSD, EURUSD, USDJPY, AUDUSD, USDCAD, NZDUSD, USDCHF, USDSGD
+P2: USDCNH, USDSEK, USDCZK
+P3: USDCLP, USDCOP, USDBRL
+Template de referencia: XAUUSD (nao treinar o XAUUSD neste ciclo).
+FORA: USDRUB (retirado do input Symbols).
+Fora de escopo por decisao do DONO: M5 em massa, cripto e metais.
+
+----------------------------------------------------------------
+6) O QUE O ALFA NAO PODE TOCAR
+----------------------------------------------------------------
+6.1 Inputs proibidos: MinAIConfidence, AIAuthorityMinScore,
+    MinMarketScoreNoAI, min_edge (PUBLICACAO_MIN_EDGE=0.05 em
+    train_v2.py:83), MaxRiskPerTradeUsd, RiskPercent.
+6.2 Nenhum .mq5 nem .mqh -> nenhuma recompilacao nesta frente.
+6.3 O forward em curso (12.663,36 de saldo, +52,68 no dia, 1 grafico
+    XAUUSD em v1.2.206) fica intocado.
+6.4 Proibido usar baseline FIXO 1/3 como referencia de edge
+    (train_v2.py:455-459 proibe). Os 3 modelos MULTI_* violam isto e
+    estao na lista de divida.
+
+----------------------------------------------------------------
+7) COMO O DONO MEDE O DELTA (checklist de aceitacao)
+----------------------------------------------------------------
+D1 [AI] PYTHON | <simbolo> | ... | CONF=valor  antes vs depois.
+D2 Queda de AI_BLOCK em MQL5\Files\Data\forward_test_events.csv
+   (referencia: 1161 linhas em 11/11, 2894 em 10/11).
+D3 Campo reason com publicable/edge (rastreavel por simbolo).
+D4 TRADE_OPEN por simbolo, com lote e SL (o lote tem de respeitar o
+   teto; ver P0 no ponto 8).
+D5 PF, drawdown e numero de trades do periodo.
+D6 Confirmar que NENHUM input de risco mudou nos .chr / .set
+   (MaxRiskPerTradeUsd=8.0, RiskPercent=0.5, MinAIConfidence=60.0,
+   AIAuthorityMinScore=75.0).
+
+----------------------------------------------------------------
+8) DOIS PONTOS ABERTOS QUE TRAVAM O ARRANQUE
+----------------------------------------------------------------
+8.1 Qual variavel a autoridade compara com 75,0 (ver ponto 3).
+8.2 P0 DE RISCO, MEDIDO: o teto MaxRiskPerTradeUsd=8.00 manda no lote
+    e esta 10x errado na conversao pontos -> dinheiro.
+    Prova aritmetica: 0,26 lote x 300 pontos = 7,80 USD declarados.
+    Prova real: trade_order_calc_profit(XAUUSD, buy, 0,26, 4000 -> 3997)
+    devolve -78,00 USD. Fator = 10,0x. Consequencia: 0,62 por cento do
+    saldo por trade em vez de 0,063 por cento.
+    Origem: conversao ValorPorLote / SYMBOL_TRADE_TICK_VALUE em
+    CalculateDynamicLot (Core/ExecutionEngine.mqh). NAO e o ramo do
+    lote minimo: BlockWhenMinLotExceedsRiskCap=true e
+    RealGuardBlockMinLotExceedsCap=true nos graficos, e 0,26 nunca foi
+    o lote minimo.
+    Decisao do DONO para este forward: manter como esta (opcao B) e
+    corrigir no proximo build com .mq5 + recompilacao.
+
+----------------------------------------------------------------
+9) REGRA DE ENCERRAMENTO
+----------------------------------------------------------------
+Um simbolo e ACEITE quando C1..C6 estao todos verificados e D1..D6
+foram medidos depois da publicacao. Um simbolo REPROVADO nao volta ao
+lote sem nova medicao; fica nomeado com o criterio que falhou.
+Nenhum resultado e "quase": ou tem hash do snapshot e os seis
+criterios, ou nao conta.
+
+================================================================
+FIM DO CONTRATO
+================================================================

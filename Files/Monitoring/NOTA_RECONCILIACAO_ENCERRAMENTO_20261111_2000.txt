@@ -1,0 +1,155 @@
+================================================================================
+ NOTA DE RECONCILIACAO - ENCERRAMENTO DO FORWARD 2 vs RELOAD DO EA
+ Data: 2026-11-11 20:00 local (2026-11-12 01:00 servidor)
+ Autor: MetaTrader Assistant (sessao com metaeditor5 + metatrader5)
+ Leitura: ASCII puro
+ Para: DONO / ALFA / DELTA
+ Registo de origem: Files\Monitoring\RELATORIO_ENCERRAMENTO_FORWARD_2_20261111_1957.md
+                    + Files\Data\DECLARADO.json (chaves janela_forward_2_encerrada
+                      e resultado_forward_2)
+================================================================================
+
+1. O QUE FOI VERIFICADO (medido agora, nao assumido)
+--------------------------------------------------------------------------------
+   RELATORIO_ENCERRAMENTO_FORWARD_2_20261111_1957.md   existe, 5321 bytes, 19:58:56
+   DECLARADO.json                                      JSON VALIDO, 31 chaves
+     janela_forward_2_encerrada  inicio 2026-11-11T20:05:12 -> fim 2026-11-11T22:57:26
+                                 duracao 2,87 h de 31 dias planeados
+     resultado_forward_2        saldo 12663.52 / equity 12663.52
+                                0 posicoes, 0 ordens, 0 trades do EA
+                                portoes: REPROVADO por trades_min=30 (0)
+   Conta 113568614 @ MetaQuotes-Demo   saldo 12663.52 / equity 12663.52
+                                0 posicoes abertas, 0 ordens pendentes
+   Grafico 97158819091686 XAUUSD H1  ABERTO, EA XAU_AI_PRO anexado
+                                EnableForwardLog=true / ForwardHeartbeatSec=300
+   Servico service_id=2 XAI_RefreshPredictions  enabled=true, started=true
+                                InpIntervalSec=180, porta fallback 9027
+
+2. A CONTRADICCAO QUE ISTO DEIXA NO REGISTO
+--------------------------------------------------------------------------------
+   O encerramento esta datado de 2026-11-11T22:57:26 (servidor).
+   Mas o forward_test_events.csv tem, DEPOIS dessa hora:
+
+     2026.11.12 00:43:23,SYSTEM_STOP,XAUUSD,PERIOD_H1,0,INFO,EA,EA finalizado,reason=2
+     2026.11.12 00:43:23,SYSTEM_START,XAUUSD,PERIOD_H1,0,INFO,EA,EA inicializado 1.2.207
+     2026.11.12 00:43:23,FORWARD_TEST_START,XAUUSD,PERIOD_H1,0,INFO,FT,Forward test iniciado
+
+   Ou seja: existe 1 FORWARD_TEST_START 1 h 46 min DEPOIS do fim declarado, sem
+   SYSTEM_STOP/CONCLUSAO correspondente. Quem contar janelas pelo CSV (o ALFA)
+   vai ver uma janela aberta que o dossier diz encerrada.
+
+3. CAUSA EXACTA - e minha, nao do DONO
+--------------------------------------------------------------------------------
+   As 19:43:23 locais (00:43:23 do servidor de 12/11) recompilei o EA para
+   v1.2.207 (correccao do P0 a..e + fix de encoding do CircuitBreaker.mqh).
+   O MetaTrader 5 RECARREGA sozinho o programa quando o .ex5 muda: fez
+   SYSTEM_STOP reason=2 (recompilacao), SYSTEM_START 1.2.207 e, porque
+   EnableForwardLog=true, voltou a escrever FORWARD_TEST_START.
+   O DONO ja tinha encerrado a janela as 22:57:26 do servidor. O reload nao
+   respeitou esse encerramento porque o encerramento e um REGISTO EM FICHEIRO,
+   nao um estado do terminal. O grafico continua com o EA e o EA nao sabe que
+   o dossier o deu por terminado.
+
+4. O QUE ESTE RELOAD NAO FEZ
+--------------------------------------------------------------------------------
+   - 0 posicoes abertas, 0 ordens pendentes, 0 trades do EA em toda a janela.
+   - Saldo e equity inalterados em 12663.52.
+   - Nenhum input, preset, .chr, .tpl, lote, alvo, stop, spread, RR ou limiar
+     de risco foi alterado. Os inputs no grafico continuam identicos aos que
+     estao no DECLARADO.json e na seccao 6 do DIAG_COMPILACAO_UTF16_20261111.txt.
+   - Nada foi commitado nem publicado.
+
+5. CORRECCAO DE UM CAMPO DO DOSSIER
+--------------------------------------------------------------------------------
+   resultado_forward_2.ea_em_execucao diz "v1.2.206 com heartbeat
+   TimeGMT/OnTick/OnTimer validado". Isso era verdade DENTRO da janela
+   (20:05:12 -> 22:57:26). Desde 00:43:23 do servidor de 12/11 o que corre e
+   v1.2.207. Nao corrigi o ficheiro do DONO; fica a nota para quem ler.
+
+6. O QUE FALTA PARA O ENCERRAMENTO SER REAL NO TERMINAL
+--------------------------------------------------------------------------------
+   Enquanto o grafico 97158819091686 tiver o EA anexado com EnableForwardLog=true,
+   qualquer reload (recompilacao, reinicio do terminal, mudanca de perfil) volta
+   a escrever FORWARD_TEST_START e reabre a janela no CSV.
+   Tres accoes, por esta ordem, cada uma reversivel:
+   (a) metatrader5__chart_remove_expert(chart_id=97158819091686)
+       - tira o EA do grafico; o grafico e o historico ficam;
+       - o EA sai com OnDeinit e grava [STOP] com o motivo do unload;
+   (b) metatrader5__chart_close(chart_id=97158819091686)
+       - fecha o grafico; nenhum efeito em posicoes (nao ha nenhuma);
+   (c) metatrader5__service_stop(service_id=2)
+       - para o XAI_RefreshPredictions (o servico que chama o gateway 9027 a
+         cada 180 s e alimenta Data\prediction_<SIMBOLO>.json);
+       - parar o servico NAO apaga ficheiros nem mexe em posicoes.
+   (d) opcional: fechar o terminal MT5 por completo - so isso garante que
+       nenhum reload futuro escreve no CSV.
+   Nenhuma destas accoes e executada por mim sem ordem explicita do DONO.
+
+7. RECOMENDACAO PARA O PROXIMO BUILD
+--------------------------------------------------------------------------------
+   Antes de qualquer recompilacao com o EA anexado e uma janela declarada
+   fechada, considerar EnableForwardLog=false (ou remover o EA primeiro). Assim
+   o reload nao inventa janelas. Alternativa: o ForwardTestRunner so escrever
+   FORWARD_TEST_START se a janela declarada em DECLARADO.json estiver aberta.
+
+================================================================================
+ FIM - NOTA_RECONCILIACAO_ENCERRAMENTO_20261111_2000.txt
+================================================================================
+================================================================================
+ 8. ACCOES EXECUTADAS (ordem explicita do DONO: "sim, fechar")
+================================================================================
+
+Sequencia, com a hora e a linha de journal de cada passo. Nada foi feito por
+deducao: cada accao foi pedida ao terminal por MCP e confirmada por leitura.
+
+  (a) 20:05:25.617  [MCP] SHUTDOWN | ok=true | pedidos=1 | recusados=0
+      metatrader5__chart_remove_expert(chart_id=97158819091686)
+  20:05:25.652  [STOP] XAUUSD | motivo=1 | equity=12663.52 |
+                estado, resumo e relatorios gravados
+                (motivo=1 = REASON_REMOVE; OnDeinit correu completo)
+  20:05:25.659  Indicators: custom indicator KCI_Directional_Matrix (XAUUSD,H1) removed
+  20:05:25.664  Experts: expert XAU_AI_PRO (XAUUSD,H1) removed
+  20:05:26.236  Notifications: "[SISTEMA] EA finalizado (reason=1)" sent
+
+  (b) 20:05:35.320  127.0.0.1: "#97158819091686 chart closed"
+      metatrader5__chart_close(chart_id=97158819091686)
+
+  (c) 20:05:38.888  Services: service XAI_RefreshPredictions disabled
+      20:05:38.954  Services: service XAI_RefreshPredictions stopped
+      metatrader5__service_stop(service_id=2)
+
+Estado final medido imediatamente depois:
+   graficos abertos                                   0   (lista vazia)
+   servico service_id=2   enabled=false  started=false
+   posicoes abertas                                   0
+   ordens pendentes                                   0
+   saldo / equity                          12663.52 / 12663.52
+
+9. O CSV DO FORWARD DEIXOU DE TER JANELA ABERTA
+--------------------------------------------------------------------------------
+   forward_test_events.csv   48266 linhas, LastWriteTime 2026-11-11 20:05:25
+   ultimas 4 linhas:
+     2026.11.12 00:43:23 SYSTEM_STOP   reason=2
+     2026.11.12 00:43:23 SYSTEM_START  EA inicializado 1.2.207
+     2026.11.12 00:43:23 FORWARD_TEST_START
+     2026.11.12 01:05:25 SYSTEM_STOP   reason=1
+   A janela fantasma que o reload abriu as 00:43:23 passa a ter SYSTEM_STOP
+   correspondente as 01:05:25 (21 min depois). O ficheiro ja nao mostra uma
+   janela aberta sem fim. A linha SYSTEM_START/FORWARD_TEST_START de 00:43:23
+   NAO foi apagada nem reescrita: o historico nao se falsifica. Fica com o par
+   de fecho certo ao lado.
+
+10. O QUE CONTINUA ABERTO (e nao foi pedido)
+--------------------------------------------------------------------------------
+   - O terminal MetaTrader 5 continua aberto. Sem graficos e sem servico, ja
+     nao ha nada a escrever no CSV, mas fechar o terminal e a garantia total.
+   - Nada foi commitado nem publicado. Files\Data\*.json e historico de forward
+     ficam fora do controlo de versao, por desenho.
+   - Reverter e trivial quando o DONO quiser: abrir XAUUSD H1, anexar
+     Experts\XAU_AI_PRO\XAU_AI_PRO.ex5 (v1.2.207) e service_start(service_id=2).
+     O perfil FWD1_15CH_20261111\chart01.chr continua em disco com os inputs
+     originais, inalterados.
+
+================================================================================
+ FIM DA SECCAO 8 e 9
+================================================================================
