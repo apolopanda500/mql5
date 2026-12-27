@@ -1,11 +1,11 @@
 {
-  "versao": "v1.2.359",
-  "md5": "8999516B05701B4ABBCE74A0F3664EFB",
-  "ex5_bytes": 1422002,
-  "ex5_mtime": "25/12/2026 18:15:09",
-  "fonte_sha256": "EB80310652CCDF48B38CAEA29AB5047304BC01A13907E0CF165EB7AA1D69470A",
+  "versao": "v1.2.360",
+  "md5": "7C4E9BE94C3C20659439BB6A28B5462A",
+  "ex5_bytes": 1430112,
+  "ex5_mtime": "26/12/2026 17:55:56",
+  "fonte_sha256": "ECEC5318962C9F28D30F2D734856C61FAAECD36FBBFAFF9B9C4A118BA6834C28",
   "fonte_bytes": 272916,
-  "fonte_mtime": "25/12/2026 18:14:27",
+  "fonte_mtime": "26/12/2026 17:38:03",
   "governanca_sha256": "D218247B752F2B86655608E84C51328633F098DB333259ACD414884A2AFCB352",
   "governanca_modelos": 8,
   "inputs_chart01_sha256": "249561CCFC9519DF83B7A894E3798BC8AFA11799182CFD74CAED89971670B9E1",
@@ -60,7 +60,7 @@
   },
   "offset_servidor_h": 5,
   "declarado_por": "MetaTrader Assistant",
-  "declarado_em": "25/12/2026 22:33",
+  "declarado_em": "26/12/2026 20:44",
   "frota_ligada_no_declarado": 2,
   "janela_inicio_servidor": "05/12/2026 19:49 (hora do SERVIDOR, desvio MEDIDO, REANCORADO de proposito)",
   "janela_inicio_local": "05/12/2026 14:49",
@@ -877,6 +877,21 @@
       "frota_ligada": 2,
       "versao": "v1.2.359",
       "motivo": "merge origin/cloud-free: arvore do EA atualizada para v1.2.359; identidade re-declarada"
+    },
+    {
+      "quando": "26/12/2026 20:44:37",
+      "arvore_sha256": "E0898C481084A38D9ED92039652E62428C94BCCAB4E3CE241E359BBECEC39B6E",
+      "arvore_ficheiros": 119,
+      "property_version": "1.560",
+      "ea_version_string": "1.2.360",
+      "inputs_sha256": "28E9649350482966C7ED9C8D6090E1A146D925527ECD3440AD21D451180903B0",
+      "md5": "7C4E9BE94C3C20659439BB6A28B5462A",
+      "ex5_bytes": 1430112,
+      "fonte_sha256": "ECEC5318962C9F28D30F2D734856C61FAAECD36FBBFAFF9B9C4A118BA6834C28",
+      "governanca_sha256": "D218247B752F2B86655608E84C51328633F098DB333259ACD414884A2AFCB352",
+      "frota_ligada": 2,
+      "versao": "v1.2.360",
+      "motivo": "v1.2.360: portao de custo somando vetos e piso de SL em 2x spread (ab60d684) + MercadoAberto semanal (3e4b978c); identidade do EA canonico realinhada apos a copia embutida voltar a ser o EA real"
     }
   ],
   "frota_sensor_sem_leitura": 0,
@@ -907,10 +922,10 @@
     "Build declarado e reproduzivel (D-186): fonte F3290BB3C4BFBA52326E262B4036BE6EB977DC3B1D751086353929458F05738A (SHA256, 243092 B) + binario FB69AC6105BA6E1C9A4338703F4F5FDC fixado por MD5+tamanho+mtime. O MetaEditor 6320 nao e deterministico, portanto a reprodutibilidade vem do PIN e nao do compile: recompilar dentro da janela passa a ser um evento que exige autor + ordem no canal e re-declaracao com o MD5 novo.",
     "Rollback: reescrever este ficheiro com o binario anterior (git checkout de EQUIPE/FORWARD/DECLARADO.json)."
   ],
-  "arvore_sha256": "0912F4D46DD12465EB98B888DDA6D3B583AA617A47684246E5D5FB1ED09D3B2B",
+  "arvore_sha256": "E0898C481084A38D9ED92039652E62428C94BCCAB4E3CE241E359BBECEC39B6E",
   "arvore_ficheiros": 119,
-  "property_version": "1.559",
-  "ea_version_string": "1.2.359",
+  "property_version": "1.560",
+  "ea_version_string": "1.2.360",
   "inputs_sha256": "28E9649350482966C7ED9C8D6090E1A146D925527ECD3440AD21D451180903B0",
   "criterio_identidade": "D-186 revisado em 01/12/2026: identidade = arvore_sha256 (fontes .mq5/.mqh ordenados por caminho) + arvore_ficheiros + property_version + inputs_sha256 + EA_VERSION_STRING. O MD5/bytes/mtime do .ex5 sao OBSERVACAO do build daquele evento: o compilador MQL5 nao e reprodutivel byte a byte (4 binarios do mesmo fonte congelado). Verificar com scripts/declarar_identidade.py --check."
 }

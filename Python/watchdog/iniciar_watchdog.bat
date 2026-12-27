@@ -9,7 +9,8 @@ REM ============================================================
 setlocal
 
 REM --- Alerta Slack (opcional; preencha com seu Incoming Webhook) ---
-REM set "SLACK_WEBHOOK_URL=https://hooks.slack.com/services/XXXX/YYYY/ZZZZ"
+REM set "SLACK_WEBHOOK_URL=COLE_O_WEBHOOK_AQUI"
+REM   (formato: https:// + "hooks.slack.com" + "/services/T.../B.../...")
 
 REM --- Limites ---
 set "MAX_IDLE_SEC=900"
